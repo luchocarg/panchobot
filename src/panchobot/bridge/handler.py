@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +106,22 @@ class EvolutionWebhookHandler:
         self.media_store = media_store
         self.evolution = evolution
         self.alias_mapper = alias_mapper
+        self._seen_ids: OrderedDict[str, None] = OrderedDict()
+        self._seen_lock = threading.Lock()
+        self._max_seen_ids = 1000
+
+    def _mark_and_check_duplicate(self, msg_id: str) -> bool:
+        """Devuelve True si el message_id ya fue procesado (evita respuestas duplicadas)."""
+        clean_id = msg_id.strip()
+        if not clean_id:
+            return False
+        with self._seen_lock:
+            if clean_id in self._seen_ids:
+                return True
+            self._seen_ids[clean_id] = None
+            while len(self._seen_ids) > self._max_seen_ids:
+                self._seen_ids.popitem(last=False)
+            return False
 
     def _is_group_whitelisted(self, group_jid: str) -> bool:
         allowed = {
@@ -169,9 +187,13 @@ class EvolutionWebhookHandler:
         key = data.get("key") or {}
         remote_jid = str(key.get("remoteJid") or "").strip()
         from_me = bool(key.get("fromMe", False))
+        msg_id = str(key.get("id") or "").strip()
 
         if from_me or not remote_jid or remote_jid == "status@broadcast":
             return {"status": "ignored", "reason": "self_or_status"}
+
+        if self._mark_and_check_duplicate(msg_id):
+            return {"status": "ignored", "reason": "duplicate_message_id"}
 
         is_group = remote_jid.endswith("@g.us")
         if is_group and not self._is_group_whitelisted(remote_jid):
@@ -261,12 +283,17 @@ class EvolutionWebhookHandler:
         if self.evolution.is_configured:
             self.evolution.send_presence(remote_jid, presence="composing", delay_ms=1200)
 
-        turn = self.agent.reply(
-            chat_id=remote_jid,
-            sender_alias=sender_alias,
-            message=clean_text,
-            is_group=is_group,
-        )
+        try:
+            turn = self.agent.reply(
+                chat_id=remote_jid,
+                sender_alias=sender_alias,
+                message=clean_text,
+                is_group=is_group,
+            )
+        except Exception as exc:
+            # Devolver 200 controlado para que Evolution API no reintente el webhook en bucle
+            return {"status": "error", "reason": f"llm_error: {type(exc).__name__}"}
+
         self._deliver_response(
             remote_jid=remote_jid,
             quoted_key=key,

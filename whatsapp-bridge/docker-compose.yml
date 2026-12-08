@@ -18,7 +18,7 @@ services:
       CACHE_REDIS_URI: redis://evolution-redis:6379/1
       CACHE_REDIS_PREFIX_KEY: evolution
       CACHE_LOCAL_ENABLED: "false"
-      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_ENABLED: "false"
       WEBHOOK_GLOBAL_URL: ${PANCHOBOT_WEBHOOK_URL:-http://host.docker.internal:8000/v1/webhooks/evolution}
       WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: "false"
       WEBHOOK_EVENTS_MESSAGES_UPSERT: "true"

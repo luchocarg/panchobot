@@ -238,6 +238,26 @@ def test_evolution_webhook_auth_whitelist_sync_and_media_sticker(tmp_path: Path)
     )
     assert r_priv.json()["status"] == "replied"
     assert len(llm_calls) == 1
+
+    # 4b. Reenvío duplicado del mismo MSG001 -> ignorado con 0 llamadas LLM extra
+    r_dup = client.post(
+        "/v1/webhooks/evolution",
+        headers=headers,
+        json={
+            "event": "messages.upsert",
+            "data": {
+                "key": {
+                    "remoteJid": "56912345678@s.whatsapp.net",
+                    "fromMe": False,
+                    "id": "MSG001",
+                },
+                "message": {"conversation": "wena pancho, sale flex?"},
+            },
+        },
+    )
+    assert r_dup.json()["status"] == "ignored"
+    assert r_dup.json()["reason"] == "duplicate_message_id"
+    assert len(llm_calls) == 1
     # Verificar que el JID real NO se filtró al LLM (solo Persona_WA_001)
     sent_to_llm = json.dumps(llm_calls[0])
     assert "56912345678" not in sent_to_llm
