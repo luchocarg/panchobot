@@ -78,9 +78,11 @@ def test_build_llm_provider_and_agent_with_openai_compat(tmp_path: Path) -> None
         llm_api_key="gsk_fake",
         llm_chat_model="llama-3.3-70b-versatile",
         llm_lite_model="llama-3.1-8b-instant",
+        gemini_api_key="gem_embeddings_key",
         data_dir=tmp_path,
     )
-    prov = build_llm_provider(s_oa)
+    # Incluso si hay un cliente Gemini cargado para embeddings, debe respetar openai_compat
+    prov = build_llm_provider(s_oa, gemini_client=object())  # type: ignore[arg-type]
     assert isinstance(prov, OpenAICompatibleProvider)
     assert s_oa.active_chat_model == "llama-3.3-70b-versatile"
     assert s_oa.active_lite_model == "llama-3.1-8b-instant"
@@ -120,3 +122,44 @@ def test_build_llm_provider_and_agent_with_openai_compat(tmp_path: Path) -> None
     turn = agent.reply("c1", "Persona_A", "sale algo?", extract_memory=False)
     assert turn.response.text == "re pinta xd"
     assert turn.used_model == "llama-3.3-70b-versatile"
+
+
+def test_openai_compatible_provider_retries_on_429(monkeypatch) -> None:
+    calls = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                text='{"error":{"message":"Rate limit reached. Please try again in 1.2s."}}',
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"text": "listo xd", "sticker_id": None, "reasoning": "ok"}
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+            },
+        )
+
+    monkeypatch.setattr("panchobot.agent.llm.time.sleep", lambda _s: None)
+    prov = OpenAICompatibleProvider(
+        api_key="gsk_fake",
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    res = prov.generate_structured(
+        model="openai/gpt-oss-120b",
+        prompt="hola",
+        response_schema=AgentResponse,
+    )
+    assert calls == 2
+    assert AgentResponse.model_validate(res.parsed).text == "listo xd"

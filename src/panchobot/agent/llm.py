@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
@@ -19,6 +20,7 @@ from panchobot.config import Settings
 T = TypeVar("T", bound=BaseModel)
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
+RETRY_IN_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)s", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -131,12 +133,27 @@ class OpenAICompatibleProvider:
         api_key: str,
         base_url: str = "https://api.groq.com/openai/v1",
         timeout_seconds: float = 60.0,
+        max_retries: int = 3,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
         self._http = http_client
+
+    @staticmethod
+    def _retry_wait_seconds(resp: httpx.Response, attempt: int) -> float:
+        retry_after = resp.headers.get("retry-after")
+        if retry_after:
+            try:
+                return min(60.0, max(1.0, float(retry_after) + 0.5))
+            except ValueError:
+                pass
+        m = RETRY_IN_RE.search(resp.text)
+        if m:
+            return min(60.0, max(1.0, float(m.group(1)) + 1.0))
+        return min(30.0, float(2 ** (attempt + 1)))
 
     def _post_chat_completions(self, payload: dict[str, object]) -> dict[str, object]:
         url = f"{self.base_url}/chat/completions"
@@ -144,18 +161,25 @@ class OpenAICompatibleProvider:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        if self._http is not None:
-            resp = self._http.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            return resp.json()
+        for attempt in range(self.max_retries + 1):
+            if self._http is not None:
+                resp = self._http.post(url, headers=headers, json=payload)
+            else:
+                with httpx.Client(timeout=self.timeout_seconds) as client:
+                    resp = client.post(url, headers=headers, json=payload)
 
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            resp = client.post(url, headers=headers, json=payload)
+            if resp.status_code == 429 and attempt < self.max_retries:
+                wait_s = self._retry_wait_seconds(resp, attempt)
+                time.sleep(wait_s)
+                continue
+
             if resp.status_code >= 400:
                 raise RuntimeError(
                     f"Error HTTP {resp.status_code} en {self.base_url}: {resp.text[:400]}"
                 )
             return resp.json()
+
+        raise RuntimeError(f"Se agotaron los reintentos HTTP 429 en {self.base_url}.")
 
     def generate_structured(
         self,
@@ -217,12 +241,6 @@ def build_llm_provider(
     gemini_client: genai.Client | None = None,
 ) -> LLMProvider:
     """Construye el proveedor LLM configurado en Settings (gemini u openai_compat)."""
-    if gemini_client is not None:
-        return GeminiLLMProvider(
-            api_key=settings.gemini_api_key or "injected",
-            client=gemini_client,
-        )
-
     provider = settings.llm_provider.strip().lower()
     if provider == "openai_compat":
         return OpenAICompatibleProvider(
@@ -230,6 +248,11 @@ def build_llm_provider(
             base_url=settings.llm_base_url,
         )
     if provider == "gemini":
+        if gemini_client is not None:
+            return GeminiLLMProvider(
+                api_key=settings.gemini_api_key or "injected",
+                client=gemini_client,
+            )
         return GeminiLLMProvider(api_key=settings.gemini_api_key)
     raise ValueError(
         f"LLM_PROVIDER no soportado: {settings.llm_provider!r} (usar 'gemini' o 'openai_compat')"
