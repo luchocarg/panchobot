@@ -73,10 +73,10 @@ Exportaciones WhatsApp (.txt + .webp)
     - **Motor de redacción contextual (Gemini `Flash-Lite`):** recibe el resultado estructurado de una herramienta o aviso programado (`!musica`, recordatorios, eventos, anuncios) y devuelve cómo lo diría la persona + sticker opcional con consumo mínimo de tokens.
 
 ### Hito 1.4 — Evaluación offline y Chat Web Local
-- [ ] **Script de evaluación offline (`src/panchobot/eval/`):**
+- [x] **Script de evaluación offline (`src/panchobot/eval/`):**
   - Correr el agente sobre el split de validación (`val.jsonl`).
   - Reporte comparando respuestas reales vs. generadas (tono, longitud, tasa de uso de stickers, pertinencia del sticker elegido; opcionalmente LLM-as-a-judge con rúbrica de estilo).
-- [ ] **Chat web local (`src/panchobot/ui/`):**
+- [x] **Chat web local (`src/panchobot/ui/`):**
   - Interfaz en Streamlit o Gradio para conversar con el agente simulando chats 1 a 1 o grupales.
   - Renderizado real de los stickers `.webp` (estáticos y animados) que elige el bot.
   - Panel lateral de depuración: ver ejemplos RAG recuperados, memoria guardada/recuperada y stickers candidatos.
