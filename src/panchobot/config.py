@@ -18,7 +18,14 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="", description="API key de Google Gemini.")
     target_person_name: str = Field(
         default="Pancho",
-        description="Nombre de la persona objetivo tal como aparece en los exports de WhatsApp.",
+        description="Nombre principal de la persona objetivo en los exports de WhatsApp.",
+    )
+    target_person_aliases: str = Field(
+        default="",
+        description=(
+            "Lista separada por comas de nombres exactos adicionales de la persona objetivo "
+            "en los exports (ej. cuentas o teléfonos viejos)."
+        ),
     )
     data_dir: Path = Field(
         default=Path("data"),
@@ -51,6 +58,25 @@ class Settings(BaseSettings):
     @property
     def store_dir(self) -> Path:
         return self.data_dir / "store"
+
+    @property
+    def all_target_names(self) -> list[str]:
+        """Devuelve todos los nombres/alias configurados para la persona objetivo."""
+        names = [self.target_person_name.strip()]
+        if self.target_person_aliases.strip():
+            names.extend(
+                alias.strip()
+                for alias in self.target_person_aliases.split(",")
+                if alias.strip()
+            )
+        seen: set[str] = set()
+        unique: list[str] = []
+        for name in names:
+            key = name.casefold()
+            if name and key not in seen:
+                seen.add(key)
+                unique.append(name)
+        return unique
 
 
 def get_settings() -> Settings:

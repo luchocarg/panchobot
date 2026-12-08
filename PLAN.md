@@ -40,12 +40,12 @@ Exportaciones WhatsApp (.txt + .webp)
 - [x] Definir estructura de paquetes en `src/panchobot/` y fixtures sintéticas en `tests/fixtures/`.
 
 ### Hito 1.1 — Ingesta de WhatsApp y anonimización estricta
-- [ ] Parser robusto de exportaciones estándar de WhatsApp `.txt` (Android/iOS, formatos de fecha 12h/24h, mensajes multilínea, menciones de adjuntos `STK-*.webp`, audios/imágenes omitidas).
-- [ ] Soporte para múltiples archivos mezclando chats **1 a 1** y **grupales**, preservando metadatos (`chat_id`, `is_group`, `timestamp`, `sender`).
-- [ ] **Anonimizador determinista local:** reemplazar nombres de terceros por `Persona_A`, `Persona_B`, etc. (manteniendo consistencia por chat/corpus) y sanitizar teléfonos, emails y URLs privadas **antes** de persistir en `data/processed/` o llamar a Gemini.
-- [ ] Segmentación de turnos: agrupar mensajes consecutivos de la persona objetivo dentro de una ventana temporal corta y emparejarlos con la ventana de contexto previo.
-- [ ] Exportar dataset limpio en **JSONL** (`train` / `val` split temporal para evitar fugas de datos) listo tanto para indexación RAG como para fine-tuning futuro.
-- [ ] Tests unitarios con exports sintéticos (grupos, 1 a 1, multilínea, adjuntos y verificación de que no se filtra ningún nombre original).
+- [x] Parser robusto de exportaciones estándar de WhatsApp `.txt` (Android/iOS, formatos de fecha 12h/24h, mensajes multilínea, menciones de adjuntos `STK-*.webp`, audios/imágenes omitidas).
+- [x] Soporte para múltiples archivos mezclando chats **1 a 1** y **grupales**, preservando metadatos (`chat_id`, `is_group`, `timestamp`, `sender`).
+- [x] **Anonimizador determinista local:** reemplazar nombres de terceros por `Persona_A`, `Persona_B`, etc. (manteniendo consistencia por chat/corpus) y sanitizar teléfonos, emails y URLs privadas **antes** de persistir en `data/processed/` o llamar a Gemini.
+- [x] Segmentación de turnos: agrupar mensajes consecutivos de la persona objetivo dentro de una ventana temporal corta y emparejarlos con la ventana de contexto previo.
+- [x] Exportar dataset limpio en **JSONL** (`train` / `val` split temporal para evitar fugas de datos) listo tanto para indexación RAG como para fine-tuning futuro.
+- [x] Tests unitarios con exports sintéticos (grupos, 1 a 1, multilínea, adjuntos y verificación de que no se filtra ningún nombre original).
 
 ### Hito 1.2 — Catálogo inteligente de stickers (`.webp`)
 - [ ] Escanear todos los `.webp` referenciados en los chats y filtrar los enviados por la persona objetivo.
