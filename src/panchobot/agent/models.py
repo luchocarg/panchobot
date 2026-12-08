@@ -29,6 +29,25 @@ class StyleStats(BaseModel):
     top_words: list[tuple[str, int]] = Field(default_factory=list)
     top_bigrams: list[tuple[str, int]] = Field(default_factory=list)
     top_sticker_labels: list[str] = Field(default_factory=list)
+    recent_window_days: int | None = None
+    recent_sample_messages: list[str] = Field(default_factory=list)
+
+
+class StyleNotesResponse(BaseModel):
+    """Resumen cualitativo de modismos actuales extraído por un LLM desde mensajes recientes."""
+
+    modismos_y_muletillas: list[str] = Field(
+        default_factory=list,
+        description="Lista de 6 a 12 modismos, muletillas o formas típicas actuales.",
+    )
+    reglas_de_tono: list[str] = Field(
+        default_factory=list,
+        description="Lista de 4 a 6 reglas concretas de tono, humor, puntuación y ritmo.",
+    )
+    evitar: list[str] = Field(
+        default_factory=list,
+        description="Lista de 3 a 5 expresiones que esta persona NUNCA usaría.",
+    )
 
 
 class PersonaPhrasePool(BaseModel):

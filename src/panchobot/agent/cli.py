@@ -4,37 +4,93 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
+from datetime import timedelta
 
-from google import genai
-
+from panchobot.agent.llm import build_llm_provider
 from panchobot.agent.profile import (
     build_default_phrase_pool,
     compute_style_stats,
-    generate_phrase_pool_with_gemini,
+    distill_style_notes_with_llm,
+    generate_phrase_pool_with_llm,
     render_persona_profile_markdown,
     save_phrase_pool,
 )
 from panchobot.config import Settings, get_settings
-from panchobot.ingestion.models import ConversationTurn
+from panchobot.ingestion.models import ChatMessage
 from panchobot.memory.rag import StyleRagIndex
 from panchobot.stickers.cataloger import GeminiStickerCataloger
 from panchobot.stickers.dedup import load_catalog
 
 
+def _sample_recent_target_messages(
+    messages_jsonl,
+    recent_days: int = 365,
+    limit: int = 60,
+) -> list[str]:
+    msgs = [
+        ChatMessage.model_validate_json(ln)
+        for ln in messages_jsonl.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    target = [
+        m for m in msgs if m.is_target and not m.is_deleted and 10 <= len(m.text.strip()) <= 95
+    ]
+    if not target:
+        return []
+    cutoff = max(m.timestamp for m in target) - timedelta(days=recent_days)
+    recent = [
+        m.text.strip()
+        for m in target
+        if m.timestamp >= cutoff
+        and "[URL]" not in m.text
+        and "[TELEFONO]" not in m.text
+        and "\n" not in m.text.strip()
+    ]
+    pool = list(dict.fromkeys(recent if len(recent) >= 30 else [m.text.strip() for m in target]))
+    rng = random.Random(42)
+    rng.shuffle(pool)
+    return pool[:limit]
+
+
 def build_profile_artifacts(
     settings: Settings,
-    use_gemini: bool = False,
+    use_llm: bool = False,
+    recent_days: int = 365,
 ) -> dict[str, object]:
-    """Calcula estadísticas de estilo y genera persona_profile.md + persona_phrases.json."""
+    """Calcula estadísticas del último año y genera persona_profile.md + persona_phrases.json."""
     messages_jsonl = settings.processed_dir / "messages_anonymized.jsonl"
     if not messages_jsonl.exists():
         raise FileNotFoundError(f"No existe {messages_jsonl}. Ejecutá primero el Hito 1.1.")
 
     catalog = load_catalog(settings.processed_dir / "sticker_catalog.json")
-    stats = compute_style_stats(messages_jsonl, sticker_catalog=catalog)
+    stats = compute_style_stats(
+        messages_jsonl,
+        sticker_catalog=catalog,
+        recent_days=recent_days,
+    )
+
+    extra_notes = ""
+    provider = None
+    recent_samples: list[str] = []
+    if use_llm:
+        provider = build_llm_provider(settings)
+        recent_samples = _sample_recent_target_messages(
+            messages_jsonl,
+            recent_days=recent_days,
+            limit=60,
+        )
+        extra_notes = distill_style_notes_with_llm(
+            provider=provider,
+            model=settings.active_chat_model,
+            target_name=settings.target_person_name,
+            recent_messages=recent_samples,
+        )
+
     profile_md = render_persona_profile_markdown(
         stats,
         target_name=settings.target_person_name,
+        extra_notes=extra_notes,
     )
 
     profile_path = settings.processed_dir / "persona_profile.md"
@@ -42,20 +98,12 @@ def build_profile_artifacts(
     profile_path.write_text(profile_md, encoding="utf-8")
 
     phrases_path = settings.processed_dir / "persona_phrases.json"
-    if use_gemini:
-        train_jsonl = settings.processed_dir / "train.jsonl"
-        sample_replies: list[str] = []
-        if train_jsonl.exists():
-            for ln in train_jsonl.read_text(encoding="utf-8").splitlines()[-200:]:
-                turn = ConversationTurn.model_validate_json(ln)
-                if len(turn.target_text.strip()) >= 8:
-                    sample_replies.append(turn.target_text.strip())
-        client = genai.Client(api_key=settings.gemini_api_key)
-        pool = generate_phrase_pool_with_gemini(
-            client=client,
-            model=settings.gemini_lite_model,
+    if use_llm and provider is not None:
+        pool = generate_phrase_pool_with_llm(
+            provider=provider,
+            model=settings.active_lite_model,
             profile_markdown=profile_md,
-            sample_replies=sample_replies,
+            sample_replies=recent_samples,
         )
     else:
         pool = build_default_phrase_pool(stats)
@@ -69,10 +117,11 @@ def build_profile_artifacts(
         "profile_path": str(profile_path),
         "phrases_path": str(phrases_path),
         "total_messages": stats.total_messages,
+        "recent_window_days": stats.recent_window_days,
         "median_chars": stats.median_chars,
         "sticker_rate_pct": stats.sticker_rate_pct,
         "dominant_laugh": stats.dominant_laugh,
-        "used_gemini": use_gemini,
+        "used_llm": use_llm,
     }
 
 
@@ -120,7 +169,14 @@ def main() -> None:
         description="Construcción de perfil, pool 0-token e índice RAG."
     )
     parser.add_argument("--build-profile", action="store_true")
-    parser.add_argument("--use-gemini", action="store_true")
+    parser.add_argument(
+        "--use-llm",
+        "--use-gemini",
+        dest="use_llm",
+        action="store_true",
+        help="Usa el proveedor LLM configurado para destilar modismos recientes y frases 0-token.",
+    )
+    parser.add_argument("--recent-days", type=int, default=365)
     parser.add_argument("--build-rag", action="store_true")
     parser.add_argument("--with-embeddings", action="store_true")
     parser.add_argument("--max-turns", type=int, default=None)
@@ -130,7 +186,11 @@ def main() -> None:
     output: dict[str, object] = {}
 
     if args.build_profile or (not args.build_profile and not args.build_rag):
-        output["profile"] = build_profile_artifacts(settings, use_gemini=args.use_gemini)
+        output["profile"] = build_profile_artifacts(
+            settings,
+            use_llm=args.use_llm,
+            recent_days=args.recent_days,
+        )
 
     if args.build_rag or (not args.build_profile and not args.build_rag):
         output["rag"] = build_rag_index(

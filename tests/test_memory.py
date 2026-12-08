@@ -140,3 +140,30 @@ def test_style_rag_index_lexical_and_vector_with_sticker_mapping(tmp_path: Path)
     # Búsqueda híbrida con embedding
     vec_hits = loaded.search("parcial facultad", query_embedding=[0.05, 0.99], top_k=1)
     assert vec_hits[0].turn_id == "c1_0003"
+
+
+def test_style_rag_strongly_prioritizes_last_year(tmp_path: Path) -> None:
+    turns = [
+        ConversationTurn(
+            turn_id="old_turn",
+            chat_id="grupo_viejo",
+            is_group=True,
+            timestamp=datetime(2022, 6, 1, 20, 0, 0),
+            context=[ContextMessage(sender="Persona_A", text="sale partidita de lol hoy?")],
+            target_text="si dale viejo modismo",
+        ),
+        ConversationTurn(
+            turn_id="recent_turn",
+            chat_id="grupo_nuevo",
+            is_group=True,
+            timestamp=datetime(2026, 11, 15, 20, 0, 0),
+            context=[ContextMessage(sender="Persona_A", text="sale partidita de lol hoy?")],
+            target_text="re estoy xd modismo actual",
+        ),
+    ]
+    train_path = tmp_path / "train.jsonl"
+    export_jsonl(turns, train_path)
+    idx = StyleRagIndex.build_from_jsonl(train_path)
+    hits = idx.search("sale partidita de lol hoy", top_k=2)
+    assert hits[0].turn_id == "recent_turn"
+    assert hits[0].score > hits[1].score + 0.15

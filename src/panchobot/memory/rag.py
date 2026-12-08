@@ -217,16 +217,24 @@ class StyleRagIndex:
             scores /= max_s
         return scores
 
-    def _recency_scores(self) -> np.ndarray:
+    def _recency_scores(self, recent_days: int = 365) -> np.ndarray:
+        """Prioriza fuertemente los últimos 365 días y penaliza mensajes de hace años."""
         n_docs = len(self.records)
         if n_docs == 0 or self._max_ts <= self._min_ts:
             return np.zeros(n_docs, dtype=np.float32)
-        span = self._max_ts - self._min_ts
+        recent_window_sec = float(max(1, recent_days) * 86400)
         vals = np.zeros(n_docs, dtype=np.float32)
         for i, rec in enumerate(self.records):
             try:
                 ts = datetime.fromisoformat(str(rec["timestamp"])).timestamp()
-                vals[i] = (ts - self._min_ts) / span
+                age_sec = max(0.0, self._max_ts - ts)
+                if age_sec <= recent_window_sec:
+                    # Rango [0.65, 1.0] dentro del último año
+                    vals[i] = 0.65 + 0.35 * (1.0 - age_sec / recent_window_sec)
+                else:
+                    # Caída exponencial fuerte para mensajes de hace 2-5 años: <= 0.25
+                    extra_years = (age_sec - recent_window_sec) / (365.0 * 86400.0)
+                    vals[i] = 0.25 * math.exp(-0.9 * extra_years)
             except ValueError:
                 vals[i] = 0.0
         return vals
@@ -236,8 +244,8 @@ class StyleRagIndex:
         query_text: str,
         query_embedding: Sequence[float] | np.ndarray | None = None,
         is_group: bool | None = None,
-        top_k: int = 6,
-        recency_boost: float = 0.08,
+        top_k: int = 4,
+        recency_boost: float = 0.30,
     ) -> list[RetrievedExample]:
         """Recupera los top_k turnos más afines usando similitud híbrida + recencia."""
         n_docs = len(self.records)

@@ -64,10 +64,15 @@ def _extract_json_object(raw_text: str) -> str:
 
 
 def _schema_instruction(response_schema: type[BaseModel]) -> str:
-    schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+    """Genera una guía JSON compacta (ahorra ~250 tokens/turno vs. volcar JSON Schema completo)."""
+    fields_spec: dict[str, str] = {}
+    for name, field_info in response_schema.model_fields.items():
+        ann = getattr(field_info.annotation, "__name__", str(field_info.annotation))
+        fields_spec[name] = ann.replace("typing.", "")
+    compact = json.dumps(fields_spec, ensure_ascii=False)
     return (
-        "\n\nRespondé ÚNICAMENTE con un objeto JSON válido (sin markdown, sin texto extra) "
-        f"que cumpla exactamente este JSON Schema:\n{schema_json}"
+        "\n\nRespondé ÚNICAMENTE con un objeto JSON válido (sin markdown ni texto extra) "
+        f"con estas claves y tipos: {compact}"
     )
 
 
@@ -215,6 +220,9 @@ class OpenAICompatibleProvider:
             "temperature": temperature,
             "response_format": {"type": "json_object"},
         }
+        # Reducir tokens internos de pensamiento en modelos de razonamiento (ej. openai/gpt-oss-*)
+        if "gpt-oss" in model.lower():
+            payload["reasoning_effort"] = "low"
         data = self._post_chat_completions(payload)
         choices = data.get("choices") or []
         if not isinstance(choices, list) or not choices:

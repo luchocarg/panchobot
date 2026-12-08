@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from datetime import datetime
 
 from google import genai
@@ -24,6 +25,13 @@ from panchobot.memory.store import MemoryStore
 from panchobot.stickers.cataloger import StickerVectorIndex
 from panchobot.stickers.dedup import load_catalog
 from panchobot.stickers.models import StickerCatalog, StickerEntry, StickerSearchResult
+
+MEMORY_CUE_RE = re.compile(
+    r"\b(?:me mud\w*|cumpl\w*|trabaj\w*|labur\w*|estudi\w*|facu\w*|parcial\w*|examen\w*|viaj\w*|"
+    r"me llamo|me gusta|odio|prefiero|arranqu\w*|empec\w*|compr\w*|novi[oa]s?|pareja|hij[oa]s?|"
+    r"perro|gato|viernes|sábado|domingo|lunes|martes|miércoles|jueves|mañana|semana que viene)\b",
+    re.IGNORECASE,
+)
 
 
 class PanchobotAgent:
@@ -233,6 +241,17 @@ class PanchobotAgent:
         full_path = (self.settings.data_dir / entry.canonical_path).as_posix()
         return clean_id, full_path
 
+    def _should_extract_memory(self, chat_id: str, message: str) -> bool:
+        """Dispara extracción solo ante pistas concretas o cada 4 mensajes para ahorrar tokens."""
+        clean = message.strip()
+        if len(clean) < 24:
+            return False
+        if MEMORY_CUE_RE.search(clean):
+            return True
+        recent = self.memory.get_recent_messages(chat_id, limit=8)
+        user_turns = sum(1 for m in recent if not m.is_bot)
+        return user_turns > 0 and user_turns % 4 == 0
+
     def _extract_and_save_facts(
         self,
         chat_id: str,
@@ -240,9 +259,8 @@ class PanchobotAgent:
         message: str,
         bot_reply: str | None,
     ) -> list[str]:
-        """Extrae hechos duraderos del turno usando el modelo liviano (Flash-Lite)."""
-        # Ahorrar tokens en mensajes muy cortos o saludos simples
-        if len(message.strip()) < 18:
+        """Extrae hechos duraderos del turno usando el modelo liviano (Flash-Lite / 20b)."""
+        if not self._should_extract_memory(chat_id, message):
             return []
 
         prompt = (
@@ -295,9 +313,9 @@ class PanchobotAgent:
         is_group: bool = False,
         timestamp: datetime | None = None,
         extract_memory: bool = True,
-        history_limit: int = 10,
-        rag_top_k: int = 6,
-        sticker_top_k: int = 5,
+        history_limit: int = 6,
+        rag_top_k: int = 4,
+        sticker_top_k: int = 4,
     ) -> AgentTurnResult:
         """Genera una respuesta estructurada (1 texto + sticker opcional) y actualiza memoria."""
         history = self.memory.get_recent_messages(chat_id, limit=history_limit)
@@ -325,11 +343,9 @@ class PanchobotAgent:
         system_instruction = (
             f"{self.persona_profile}\n\n"
             "## Reglas estrictas de salida\n"
-            "- Devolvé un único objeto JSON con { text, sticker_id, reasoning }.\n"
-            "- Enviá 1 solo mensaje de texto natural (o null si un sticker solo responde mejor).\n"
-            "- Solo podés elegir un sticker_id que esté literalmente en la lista de candidatos.\n"
-            "- En la mayoría de los turnos (85%-90%) devolvé sticker_id=null; usá sticker solo "
-            "cuando potencie la reacción o encaje perfecto."
+            "- Devolvé JSON { text, sticker_id, reasoning } (dejá reasoning en null).\n"
+            "- Enviá 1 solo mensaje corto y natural con los modismos actuales de la persona.\n"
+            "- Solo elegí un sticker_id que aparezca en los candidatos (85%-90% de las veces null)."
         )
 
         facts_blk = self._format_facts_block(retrieved_facts)
