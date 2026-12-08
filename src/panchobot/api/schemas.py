@@ -26,7 +26,7 @@ class ReplyRequest(BaseModel):
 
 
 class ReplyResponse(BaseModel):
-    """Respuesta estructurada de /v1/reply (respeta 1 texto + sticker opcional)."""
+    """Respuesta estructurada de /v1/reply (respeta 1 texto + sticker/media opcional)."""
 
     should_reply: bool
     reason: str = "ok"
@@ -34,7 +34,10 @@ class ReplyResponse(BaseModel):
     sticker_id: str | None = None
     sticker_path: str | None = None
     sticker_url: str | None = None
+    media_url: str | None = None
+    media_type: str | None = None
     is_admin: bool = False
+    enqueued_outbox_id: int | None = None
 
 
 class AnnounceRequest(BaseModel):

@@ -1,10 +1,14 @@
-"""Aplicación FastAPI desacoplada para panchobot (puente HTTP hacia Fase 2)."""
+"""Aplicación FastAPI desacoplada para panchobot (agente, comandos !, tools y scheduler)."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 import panchobot
@@ -22,9 +26,12 @@ from panchobot.api.schemas import (
     SilenceRequest,
     SilenceResponse,
 )
-from panchobot.commands.access import AccessController
+from panchobot.commands.access import AccessController, ChatType
+from panchobot.commands.router import CommandRouter
 from panchobot.config import Settings, get_settings
 from panchobot.memory.models import UsageStats
+from panchobot.tools.events import EventReminderStore, OutboxMessage, ScheduledItem
+from panchobot.tools.media import TempMediaStore
 
 
 def _sticker_url(sticker_id: str | None) -> str | None:
@@ -35,6 +42,11 @@ def create_app(
     settings: Settings | None = None,
     agent: PanchobotAgent | None = None,
     access_controller: AccessController | None = None,
+    event_store: EventReminderStore | None = None,
+    media_store: TempMediaStore | None = None,
+    command_router: CommandRouter | None = None,
+    enable_scheduler: bool = True,
+    scheduler_interval_seconds: float = 30.0,
 ) -> FastAPI:
     """Factory principal de FastAPI con inyección limpia para producción y tests."""
     cfg = settings or get_settings()
@@ -43,15 +55,65 @@ def create_app(
         settings=cfg,
         db_path=bot_agent.memory.db_path,
     )
+    events = event_store or EventReminderStore(db_path=bot_agent.memory.db_path)
+    temp_media = media_store or TempMediaStore(base_dir=cfg.store_dir / "tmp_media")
+    router = command_router or CommandRouter(
+        settings=cfg,
+        agent=bot_agent,
+        access=access,
+        events=events,
+        media_store=temp_media,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        task: asyncio.Task[None] | None = None
+        if enable_scheduler:
+            async def _scheduler_loop() -> None:
+                while True:
+                    await asyncio.sleep(scheduler_interval_seconds)
+                    try:
+                        router.process_due_schedules()
+                    except Exception:
+                        pass
+
+            task = asyncio.create_task(_scheduler_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     app = FastAPI(
         title="Panchobot API",
         version=panchobot.__version__,
-        description="Backend HTTP desacoplado de agente, stickers, memoria y RBAC para WhatsApp.",
+        description="Backend HTTP desacoplado de agente, comandos !, stickers, memoria y RBAC.",
+        lifespan=lifespan,
     )
     app.state.settings = cfg
     app.state.agent = bot_agent
     app.state.access = access
+    app.state.events = events
+    app.state.media_store = temp_media
+    app.state.router = router
+
+    def _command_result_to_reply(cmd_res) -> ReplyResponse:
+        sid = cmd_res.sticker_id
+        valid_sid, stk_path = bot_agent._validate_sticker_id(sid)
+        return ReplyResponse(
+            should_reply=cmd_res.should_reply,
+            reason=cmd_res.reason,
+            text=cmd_res.text,
+            sticker_id=valid_sid,
+            sticker_path=stk_path,
+            sticker_url=_sticker_url(valid_sid),
+            media_url=cmd_res.media_url,
+            media_type=cmd_res.media_type,
+            is_admin=cmd_res.is_admin,
+            enqueued_outbox_id=cmd_res.enqueued_outbox_id,
+        )
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -73,6 +135,20 @@ def create_app(
 
     @app.post("/v1/reply", response_model=ReplyResponse)
     def reply(req: ReplyRequest) -> ReplyResponse:
+        # 1. Comandos explícitos (!...) primero: 0 tokens en routing y control de permisos
+        cmd_res = router.dispatch(
+            chat_id=req.chat_id,
+            chat_type=req.chat_type,
+            sender_alias=req.sender_alias,
+            sender_jid=req.sender_jid,
+            explicit_is_admin=req.is_admin,
+            message=req.message,
+            now=req.timestamp,
+        )
+        if cmd_res.handled:
+            return _command_result_to_reply(cmd_res)
+
+        # 2. Chat conversacional normal
         decision = access.check_chat_reply_allowed(
             chat_id=req.chat_id,
             chat_type=req.chat_type,
@@ -82,7 +158,6 @@ def create_app(
             explicit_is_admin=req.is_admin,
         )
         if not decision.allowed:
-            # Si corresponde aviso 0-token (ej. cooldown), devolverlo sin gastar tokens de LLM
             if decision.notify_phrase_category is not None:
                 ann = bot_agent.announce(
                     AnnouncementRequest(
@@ -95,9 +170,6 @@ def create_app(
                     should_reply=True,
                     reason=decision.reason,
                     text=ann.text,
-                    sticker_id=None,
-                    sticker_path=None,
-                    sticker_url=None,
                     is_admin=decision.is_admin,
                 )
             return ReplyResponse(
@@ -126,6 +198,40 @@ def create_app(
             sticker_url=_sticker_url(sid),
             is_admin=decision.is_admin,
         )
+
+    @app.post("/v1/command/media", response_model=ReplyResponse)
+    async def command_with_media(
+        chat_id: Annotated[str, Form()],
+        message: Annotated[str, Form()],
+        file: Annotated[UploadFile, File()],
+        chat_type: Annotated[ChatType, Form()] = "general_group",
+        sender_alias: Annotated[str, Form()] = "Persona_A",
+        sender_jid: Annotated[str, Form()] = "",
+        is_admin: Annotated[bool, Form()] = False,
+    ) -> ReplyResponse:
+        """Ejecuta comandos con adjunto (!sticker o !transcribir) recibiendo multipart/form-data."""
+        raw_bytes = await file.read()
+        cmd_res = router.dispatch(
+            chat_id=chat_id,
+            chat_type=chat_type,
+            sender_alias=sender_alias,
+            sender_jid=sender_jid,
+            explicit_is_admin=is_admin,
+            message=message,
+            media_bytes=raw_bytes,
+            media_filename=file.filename or "",
+            media_content_type=file.content_type or "",
+        )
+        if not cmd_res.handled:
+            raise HTTPException(status_code=400, detail="Comando con media no reconocido.")
+        return _command_result_to_reply(cmd_res)
+
+    @app.get("/v1/media/{media_id}")
+    def get_generated_media(media_id: str) -> FileResponse:
+        item = temp_media.get(media_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Archivo temporal no encontrado.")
+        return FileResponse(path=item.path, media_type=item.media_type, filename=item.filename)
 
     @app.post("/v1/announce", response_model=AnnounceResponse)
     def announce(req: AnnounceRequest) -> AnnounceResponse:
@@ -190,6 +296,25 @@ def create_app(
             media_type="image/webp",
             filename=stk_path.name,
         )
+
+    @app.get("/v1/events", response_model=list[ScheduledItem])
+    def list_events(chat_id: str | None = None, limit: int = 20) -> list[ScheduledItem]:
+        return events.list_upcoming(target_chat_id=chat_id, limit=limit)
+
+    @app.post("/v1/scheduler/tick", response_model=list[OutboxMessage])
+    def trigger_scheduler_tick() -> list[OutboxMessage]:
+        return router.process_due_schedules()
+
+    @app.get("/v1/outbox", response_model=list[OutboxMessage])
+    def list_outbox(limit: int = 50) -> list[OutboxMessage]:
+        return events.list_pending_outbox(limit=limit)
+
+    @app.post("/v1/outbox/{outbox_id}/ack")
+    def ack_outbox(outbox_id: int) -> dict[str, object]:
+        ok = events.ack_outbox(outbox_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Mensaje de outbox no encontrado.")
+        return {"outbox_id": outbox_id, "delivered": True}
 
     @app.get("/v1/memory/{chat_id}", response_model=ChatMemoryResponse)
     def get_memory(chat_id: str, limit: int = 20) -> ChatMemoryResponse:

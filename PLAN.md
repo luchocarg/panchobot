@@ -105,22 +105,22 @@ Exportaciones WhatsApp (.txt + .webp)
 - [ ] Envío real de texto, stickers `.webp`, audios y mensajes proactivos disparados por el backend (*typing indicator* y lista blanca de chats).
 
 ### Hito 2.2 — Router de Comandos Explícitos (`!...`) y Utilidades Deterministas
-- [ ] **Router determinista (`src/panchobot/commands/`):** parseo de comandos explícitos (`!...`) y validación de permisos/*cooldown* **antes** de tocar cualquier modelo de IA (0 tokens en routing y rechazos).
-- [ ] **Utilidades de media (centralizadas en Python con límites seguros y borrado automático de temporales):**
+- [x] **Router determinista (`src/panchobot/commands/`):** parseo de comandos explícitos (`!...`) y validación de permisos/*cooldown* **antes** de tocar cualquier modelo de IA (0 tokens en routing y rechazos).
+- [x] **Utilidades de media (centralizadas en Python con límites seguros y borrado automático de temporales):**
   - `!sticker`: convierte imagen, GIF o video corto adjunto/citado a `.webp` listo para WhatsApp (`Pillow` + `FFmpeg`, límite de duración/peso) y responde con frase del pool 0-token.
   - `!musica <url>`: descarga y convierte audio usando `yt-dlp` + `FFmpeg` (con límite de duración/tamaño) y lo entrega acompañado de comentario en personaje vía `Flash-Lite`.
-- [ ] **Utilidades rápidas de grupo (0 tokens, abiertas con cooldown):**
+- [x] **Utilidades rápidas de grupo (0 tokens, abiertas con cooldown):**
   - `!sorteo` / `!elegir <opción1 | opción2 ...>`: selección aleatoria comentada con el pool de frases en personaje.
   - `!eventos` / `!falta`: consulta de próximos eventos y cuenta regresiva.
 
 ### Hito 2.3 — Utilidades con IA, Eventos/Recordatorios y Administración (Exclusivo Admins)
-- [ ] **Utilidades con IA (exclusivas de admins en Grupo General, Grupo Admin y Privado Admin):**
+- [x] **Utilidades con IA (exclusivas de admins en Grupo General, Grupo Admin y Privado Admin):**
   - `!transcribir`: transcribe/resume notas de voz citadas o enviadas usando Gemini multimodal (con límite de duración de audio).
   - `!resumen [N]`: resume los últimos `N` mensajes del grupo (usando historial anonimizado local) contado con la forma de hablar de la persona.
-- [ ] **Eventos y recordatorios (SQLite + APScheduler, exclusivo admins):**
+- [x] **Eventos y recordatorios (SQLite + APScheduler, exclusivo admins):**
   - Comandos explícitos `!evento` y `!recordar` (crear, listar, cancelar), con soporte para apuntar al Grupo General desde el Grupo Admin (`--grupo general`).
   - *Scheduler* persistente que, al cumplirse la fecha/hora, invoca `/v1/announce` (`Flash-Lite` + sticker opcional) y dispara el mensaje proactivo hacia el puente de WhatsApp.
-- [ ] **Comandos de administración remota (Grupo Admin / Privado Admin):**
+- [x] **Comandos de administración remota (Grupo Admin / Privado Admin):**
   - `!anunciar <texto>` (o dirigido al Grupo General): redacta y envía un aviso en personaje al Grupo General.
   - `!silenciar` / `!activar`: pausa o reactiva inmediatamente al bot en el Grupo General para frenar respuestas y consumo de tokens.
   - `!stats`: muestra métricas de uso por comando/chat y consumo estimado de tokens/API (registrado en SQLite).
