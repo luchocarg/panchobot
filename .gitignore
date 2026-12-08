@@ -8,7 +8,9 @@ data/
 # Secretos y entorno
 .env
 .env.*
+whatsapp-bridge/.env
 !.env.example
+!whatsapp-bridge/.env.example
 
 # Python
 __pycache__/

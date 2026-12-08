@@ -94,15 +94,15 @@ Exportaciones WhatsApp (.txt + .webp)
 ## Fase 2: Integración con WhatsApp, Permisos y Utilidades en Personaje
 
 ### Hito 2.1 — Conector WhatsApp liviano y Control de Acceso (RBAC)
-- [ ] Implementar el conector ultra-liviano en `whatsapp-bridge/` (**Baileys** en Node/TypeScript o **Evolution API** en Docker) vinculado a un número personal/secundario; solo transporta mensajes, adjuntos y eventos de grupo hacia/desde FastAPI.
-- [ ] **Modelo de 3 contextos y sincronización de administradores (en backend Python):**
+- [x] Implementar el conector ultra-liviano en `whatsapp-bridge/` (**Baileys** en Node/TypeScript o **Evolution API** en Docker) vinculado a un número personal/secundario; solo transporta mensajes, adjuntos y eventos de grupo hacia/desde FastAPI.
+- [x] **Modelo de 3 contextos y sincronización de administradores (en backend Python):**
   - Configurar en local (`ADMIN_GROUP_ID`, `GENERAL_GROUP_ID`, `OWNER_JID` de respaldo).
   - Sincronizar automáticamente la lista de admins a partir de los miembros actuales del **Grupo Admin** (al iniciar y ante eventos de altas/bajas del grupo).
   - **Chat privado (1 a 1):** responder **solo a administradores**; ignorar completamente al resto (0 tokens).
   - **Grupo Admin:** acceso total a chat, comandos, utilidades y administración.
   - **Grupo General:** admins con acceso total; no-admins solo pueden conversar al mencionar/responder al bot (con *rate-limit*) y ejecutar utilidades de costo cero (`!sticker`, `!musica`, `!sorteo`, `!elegir`, consulta de eventos/cuenta regresiva).
-- [ ] Mapeo local seguro de JIDs/nombres de WhatsApp a alias internos antes de invocar cualquier API externa.
-- [ ] Envío real de texto, stickers `.webp`, audios y mensajes proactivos disparados por el backend (*typing indicator* y lista blanca de chats).
+- [x] Mapeo local seguro de JIDs/nombres de WhatsApp a alias internos antes de invocar cualquier API externa.
+- [x] Envío real de texto, stickers `.webp`, audios y mensajes proactivos disparados por el backend (*typing indicator* y lista blanca de chats).
 
 ### Hito 2.2 — Router de Comandos Explícitos (`!...`) y Utilidades Deterministas
 - [x] **Router determinista (`src/panchobot/commands/`):** parseo de comandos explícitos (`!...`) y validación de permisos/*cooldown* **antes** de tocar cualquier modelo de IA (0 tokens en routing y rechazos).

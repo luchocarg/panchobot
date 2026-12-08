@@ -65,13 +65,18 @@ class Settings(BaseSettings):
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000)
 
-    # Fase 2: Control de acceso y límites
+    # Fase 2: Control de acceso, límites y puente Evolution API
     admin_group_id: str = Field(default="")
     general_group_id: str = Field(default="")
     owner_jid: str = Field(default="")
+    bot_jid: str = Field(default="")
     non_admin_cooldown_seconds: int = Field(default=30, ge=0)
     max_audio_seconds: int = Field(default=600, gt=0)
     max_sticker_video_seconds: int = Field(default=10, gt=0)
+    evolution_api_url: str = Field(default="http://127.0.0.1:8080")
+    evolution_api_key: str = Field(default="")
+    evolution_instance: str = Field(default="panchobot")
+    evolution_webhook_secret: str = Field(default="")
 
     @property
     def raw_dir(self) -> Path:

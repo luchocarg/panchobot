@@ -6,9 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 import panchobot
@@ -26,6 +26,9 @@ from panchobot.api.schemas import (
     SilenceRequest,
     SilenceResponse,
 )
+from panchobot.bridge.aliases import JidAliasMapper
+from panchobot.bridge.evolution import EvolutionClient
+from panchobot.bridge.handler import EvolutionWebhookHandler
 from panchobot.commands.access import AccessController, ChatType
 from panchobot.commands.router import CommandRouter
 from panchobot.config import Settings, get_settings
@@ -45,6 +48,7 @@ def create_app(
     event_store: EventReminderStore | None = None,
     media_store: TempMediaStore | None = None,
     command_router: CommandRouter | None = None,
+    evolution_client: EvolutionClient | None = None,
     enable_scheduler: bool = True,
     scheduler_interval_seconds: float = 30.0,
 ) -> FastAPI:
@@ -64,6 +68,22 @@ def create_app(
         events=events,
         media_store=temp_media,
     )
+    evo_client = evolution_client or EvolutionClient(
+        base_url=cfg.evolution_api_url,
+        api_key=cfg.evolution_api_key,
+        instance=cfg.evolution_instance,
+    )
+    alias_mapper = JidAliasMapper(cfg.store_dir / "jid_aliases.json")
+    webhook_handler = EvolutionWebhookHandler(
+        settings=cfg,
+        agent=bot_agent,
+        access=access,
+        router=router,
+        events=events,
+        media_store=temp_media,
+        evolution=evo_client,
+        alias_mapper=alias_mapper,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -74,6 +94,7 @@ def create_app(
                     await asyncio.sleep(scheduler_interval_seconds)
                     try:
                         router.process_due_schedules()
+                        webhook_handler.deliver_pending_outbox()
                     except Exception:
                         pass
 
@@ -98,6 +119,7 @@ def create_app(
     app.state.events = events
     app.state.media_store = temp_media
     app.state.router = router
+    app.state.webhook_handler = webhook_handler
 
     def _command_result_to_reply(cmd_res) -> ReplyResponse:
         sid = cmd_res.sticker_id
@@ -303,7 +325,20 @@ def create_app(
 
     @app.post("/v1/scheduler/tick", response_model=list[OutboxMessage])
     def trigger_scheduler_tick() -> list[OutboxMessage]:
-        return router.process_due_schedules()
+        fired = router.process_due_schedules()
+        webhook_handler.deliver_pending_outbox()
+        return fired
+
+    @app.post("/v1/webhooks/evolution")
+    def evolution_webhook(
+        payload: dict[str, Any],
+        x_webhook_secret: Annotated[str | None, Header()] = None,
+    ) -> dict[str, object]:
+        """Recibe webhooks de Evolution API v2 (mensajes y cambios del Grupo Admin)."""
+        expected = cfg.evolution_webhook_secret.strip()
+        if expected and x_webhook_secret != expected:
+            raise HTTPException(status_code=401, detail="Webhook secret inválido.")
+        return webhook_handler.handle_webhook(payload)
 
     @app.get("/v1/outbox", response_model=list[OutboxMessage])
     def list_outbox(limit: int = 50) -> list[OutboxMessage]:
