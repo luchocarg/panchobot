@@ -10,8 +10,6 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from google.genai import types
-
 from panchobot.agent.engine import PanchobotAgent
 from panchobot.eval.models import EvalCaseResult, EvalReport, JudgeScore
 from panchobot.ingestion.models import ConversationTurn
@@ -90,19 +88,14 @@ def _judge_case(
         f"RESPUESTA GENERADA: {gen_text or '(solo sticker)'} | sticker={gen_sticker_id}"
     )
     try:
-        client = agent._get_client()
-        resp = client.models.generate_content(
-            model=agent.settings.gemini_lite_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=JudgeScore,
-                temperature=0.1,
-            ),
+        llm = agent._get_llm()
+        res = llm.generate_structured(
+            model=agent.settings.active_lite_model,
+            prompt=prompt,
+            response_schema=JudgeScore,
+            temperature=0.1,
         )
-        if getattr(resp, "parsed", None) is not None:
-            return JudgeScore.model_validate(resp.parsed)
-        return JudgeScore.model_validate_json(resp.text or "{}")
+        return JudgeScore.model_validate(res.parsed)
     except Exception:
         return None
 
@@ -129,6 +122,7 @@ def evaluate_agent(
             persona_profile=agent.persona_profile,
             phrase_pool=agent.phrase_pool,
             client=agent._client,
+            llm_provider=agent._llm_provider,
         )
 
         for idx, turn in enumerate(val_turns):

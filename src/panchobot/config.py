@@ -15,6 +15,32 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # === Proveedor LLM activo: 'gemini' u 'openai_compat' (Groq, GitHub Models, Ollama) ===
+    llm_provider: str = Field(
+        default="gemini",
+        description="Proveedor LLM principal: 'gemini' u 'openai_compat'.",
+    )
+    llm_base_url: str = Field(
+        default="https://api.groq.com/openai/v1",
+        description="URL base para proveedores OpenAI-compatible (Groq, GitHub Models, Ollama).",
+    )
+    llm_api_key: str = Field(
+        default="",
+        description="API key/token para llm_provider='openai_compat'.",
+    )
+    llm_chat_model: str = Field(
+        default="",
+        description="Modelo principal de chat (si está vacío, usa gemini_chat_model).",
+    )
+    llm_lite_model: str = Field(
+        default="",
+        description="Modelo liviano para avisos/memoria/juez (fallback: gemini_lite_model).",
+    )
+    llm_vision_model: str = Field(
+        default="",
+        description="Modelo multimodal para stickers (si está vacío, usa active_chat_model).",
+    )
+
     gemini_api_key: str = Field(default="", description="API key de Google Gemini.")
     target_person_name: str = Field(
         default="Pancho",
@@ -58,6 +84,18 @@ class Settings(BaseSettings):
     @property
     def store_dir(self) -> Path:
         return self.data_dir / "store"
+
+    @property
+    def active_chat_model(self) -> str:
+        return self.llm_chat_model.strip() or self.gemini_chat_model
+
+    @property
+    def active_lite_model(self) -> str:
+        return self.llm_lite_model.strip() or self.gemini_lite_model
+
+    @property
+    def active_vision_model(self) -> str:
+        return self.llm_vision_model.strip() or self.active_chat_model
 
     @property
     def all_target_names(self) -> list[str]:

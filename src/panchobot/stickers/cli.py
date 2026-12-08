@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 
+from panchobot.agent.llm import build_llm_provider
 from panchobot.config import Settings, get_settings
 from panchobot.stickers.cataloger import GeminiStickerCataloger, StickerVectorIndex
 from panchobot.stickers.dedup import (
@@ -60,10 +61,12 @@ def run_vision_and_embeddings(
     if catalog is None:
         catalog = run_dedup(settings)
 
+    vision_provider = build_llm_provider(settings) if not embed_only else None
     cataloger = GeminiStickerCataloger(
         api_key=settings.gemini_api_key,
-        vision_model=vision_model or settings.gemini_chat_model,
+        vision_model=vision_model or settings.active_vision_model,
         embedding_model=settings.gemini_embedding_model,
+        vision_provider=vision_provider,
     )
 
     if not embed_only:
@@ -78,13 +81,16 @@ def run_vision_and_embeddings(
             batch_size=batch_size,
         )
 
-    index = StickerVectorIndex.build_from_catalog(catalog, cataloger)
-    index.save(settings.store_dir)
+    indexed_vectors = 0
+    if settings.gemini_api_key.strip():
+        index = StickerVectorIndex.build_from_catalog(catalog, cataloger)
+        index.save(settings.store_dir)
+        indexed_vectors = len(index.metadata)
     return {
         "total_sends": catalog.total_sends,
         "unique_stickers": catalog.unique_stickers,
         "analyzed_count": catalog.analyzed_count,
-        "indexed_vectors": len(index.metadata),
+        "indexed_vectors": indexed_vectors,
     }
 
 

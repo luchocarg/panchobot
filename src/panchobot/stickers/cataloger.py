@@ -12,6 +12,11 @@ import numpy as np
 from google import genai
 from google.genai import types
 
+from panchobot.agent.llm import (
+    GeminiLLMProvider,
+    LLMProvider,
+    OpenAICompatibleProvider,
+)
 from panchobot.stickers.dedup import save_catalog
 from panchobot.stickers.frames import extract_keyframes
 from panchobot.stickers.models import (
@@ -82,22 +87,38 @@ def _format_context_block(entry: StickerEntry) -> str:
 
 
 class GeminiStickerCataloger:
-    """Ejecuta análisis visual (Gemini Vision) y genera embeddings para el catálogo."""
+    """Ejecuta análisis visual (Gemini u OpenAI-compatible) y genera embeddings del catálogo."""
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str = "",
         vision_model: str = "gemini-3.5-flash",
         embedding_model: str = "gemini-embedding-001",
         client: genai.Client | None = None,
+        vision_provider: LLMProvider | None = None,
     ) -> None:
-        if client is None and not api_key.strip():
+        if client is None and vision_provider is None and not api_key.strip():
             raise ValueError(
-                "GEMINI_API_KEY es obligatoria para analizar stickers o generar embeddings."
+                "Se requiere GEMINI_API_KEY o un vision_provider para analizar stickers."
             )
-        self.client = client or genai.Client(api_key=api_key)
+        self._api_key = api_key
+        self._client = client
         self.vision_model = vision_model
         self.embedding_model = embedding_model
+        if vision_provider is not None:
+            self._vision_provider = vision_provider
+        elif client is not None:
+            self._vision_provider = GeminiLLMProvider(api_key=api_key or "injected", client=client)
+        else:
+            self._vision_provider = GeminiLLMProvider(api_key=api_key)
+
+    @property
+    def client(self) -> genai.Client:
+        if self._client is None:
+            if not self._api_key.strip():
+                raise ValueError("GEMINI_API_KEY es obligatoria para generar embeddings.")
+            self._client = genai.Client(api_key=self._api_key)
+        return self._client
 
     def analyze_sticker(
         self,
@@ -105,7 +126,7 @@ class GeminiStickerCataloger:
         sticker_path: Path,
         max_frames: int = 3,
     ) -> StickerVisionAnalysis:
-        """Envía keyframes PNG + contexto anonimizado a Gemini Vision y devuelve ficha tipada."""
+        """Envía keyframes PNG + contexto anonimizado al modelo de visión y devuelve ficha."""
         keyframes = extract_keyframes(sticker_path, max_frames=max_frames)
         prompt = VISION_PROMPT_TEMPLATE.format(
             sticker_kind="animado" if entry.is_animated else "estático",
@@ -113,24 +134,14 @@ class GeminiStickerCataloger:
             n_frames=len(keyframes),
             context_block=_format_context_block(entry),
         )
-        contents: list[object] = [
-            types.Part.from_bytes(data=frame_png, mime_type="image/png")
-            for frame_png in keyframes
-        ]
-        contents.append(prompt)
-
-        response = self.client.models.generate_content(
+        res = self._vision_provider.generate_structured(
             model=self.vision_model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=StickerVisionAnalysis,
-                temperature=0.2,
-            ),
+            prompt=prompt,
+            response_schema=StickerVisionAnalysis,
+            images_png=keyframes,
+            temperature=0.2,
         )
-        if getattr(response, "parsed", None) is not None:
-            return StickerVisionAnalysis.model_validate(response.parsed)
-        return StickerVisionAnalysis.model_validate_json(response.text or "{}")
+        return StickerVisionAnalysis.model_validate(res.parsed)
 
     def analyze_stickers_batch(
         self,
@@ -139,7 +150,54 @@ class GeminiStickerCataloger:
         max_frames_per_sticker: int = 2,
         max_size: int = 384,
     ) -> dict[str, StickerVisionAnalysis]:
-        """Analiza múltiples stickers en una sola llamada a Gemini Vision para ahorrar cuota."""
+        """Analiza múltiples stickers en una sola llamada para ahorrar cuota."""
+        # Si usamos OpenAI-compatible (GitHub Models/Groq), enviar imágenes + prompt estructurado
+        if isinstance(self._vision_provider, OpenAICompatibleProvider):
+            prompt_parts = [
+                "Analizá el siguiente lote de stickers de WhatsApp enviados por la misma persona.\n"
+                "Las imágenes adjuntas aparecen en el orden exacto indicado abajo.\n"
+                "Devolvé en items una ficha en español por cada sticker_id exacto."
+            ]
+            all_frames: list[bytes] = []
+            valid_ids: set[str] = set()
+            img_counter = 0
+            for entry in entries:
+                sticker_path = data_dir / entry.canonical_path
+                if not sticker_path.exists():
+                    continue
+                frames = extract_keyframes(
+                    sticker_path,
+                    max_frames=max_frames_per_sticker,
+                    max_size=max_size,
+                )
+                start_i = img_counter + 1
+                end_i = img_counter + len(frames)
+                img_counter = end_i
+                all_frames.extend(frames)
+                kind = "animado" if entry.is_animated else "estático"
+                prompt_parts.append(
+                    f"\n--- STICKER {entry.sticker_id} (imágenes #{start_i}-#{end_i}, "
+                    f"{kind}, {entry.use_count} usos) ---\n"
+                    f"Contexto real:\n{_format_context_block(entry)}"
+                )
+                valid_ids.add(entry.sticker_id)
+
+            if not valid_ids:
+                return {}
+            res = self._vision_provider.generate_structured(
+                model=self.vision_model,
+                prompt="\n".join(prompt_parts),
+                response_schema=StickerVisionBatchResponse,
+                images_png=all_frames,
+                temperature=0.2,
+            )
+            batch = StickerVisionBatchResponse.model_validate(res.parsed)
+            return {
+                item.sticker_id: item.analysis
+                for item in batch.items
+                if item.sticker_id in valid_ids
+            }
+
         contents: list[object] = [
             (
                 "Analizá el siguiente lote de stickers de WhatsApp enviados por la misma persona.\n"
@@ -149,7 +207,7 @@ class GeminiStickerCataloger:
                 "por cada sticker_id recibido, respetando el sticker_id exacto."
             )
         ]
-        valid_ids: set[str] = set()
+        valid_ids = set()
         for entry in entries:
             sticker_path = data_dir / entry.canonical_path
             if not sticker_path.exists():

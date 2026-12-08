@@ -7,8 +7,8 @@ import random
 from datetime import datetime
 
 from google import genai
-from google.genai import types
 
+from panchobot.agent.llm import LLMProvider, build_llm_provider
 from panchobot.agent.models import (
     AgentResponse,
     AgentTurnResult,
@@ -26,15 +26,6 @@ from panchobot.stickers.dedup import load_catalog
 from panchobot.stickers.models import StickerCatalog, StickerEntry, StickerSearchResult
 
 
-def _extract_usage_tokens(response: object) -> tuple[int, int]:
-    meta = getattr(response, "usage_metadata", None)
-    if meta is None:
-        return 0, 0
-    in_toks = int(getattr(meta, "prompt_token_count", 0) or 0)
-    out_toks = int(getattr(meta, "candidates_token_count", 0) or 0)
-    return in_toks, out_toks
-
-
 class PanchobotAgent:
     """Agente conversacional con personalidad, RAG, catálogo de stickers y memoria SQLite."""
 
@@ -48,6 +39,7 @@ class PanchobotAgent:
         persona_profile: str = "",
         phrase_pool: PersonaPhrasePool | None = None,
         client: genai.Client | None = None,
+        llm_provider: LLMProvider | None = None,
         rng: random.Random | None = None,
     ) -> None:
         self.settings = settings
@@ -60,6 +52,7 @@ class PanchobotAgent:
         )
         self.phrase_pool = phrase_pool or PersonaPhrasePool()
         self._client = client
+        self._llm_provider = llm_provider
         self._rng = rng or random.Random()
 
         self._stickers_by_id: dict[str, StickerEntry] = {}
@@ -118,20 +111,30 @@ class PanchobotAgent:
             client=client,
         )
 
+    def _get_llm(self) -> LLMProvider:
+        if self._llm_provider is None:
+            self._llm_provider = build_llm_provider(
+                self.settings,
+                gemini_client=self._client,
+            )
+        return self._llm_provider
+
     def _get_client(self) -> genai.Client:
         if self._client is None:
             if not self.settings.gemini_api_key.strip():
-                raise ValueError("GEMINI_API_KEY es obligatoria para invocar al agente.")
+                raise ValueError("GEMINI_API_KEY es obligatoria para embeddings de Gemini.")
             self._client = genai.Client(api_key=self.settings.gemini_api_key)
         return self._client
 
     def _embed_query(self, text: str) -> list[float] | None:
-        """Genera 1 embedding de consulta solo si hay algún índice vectorial o hechos con vector."""
+        """Genera 1 embedding de consulta solo si hay índices vectoriales y clave Gemini."""
         needs_embedding = (
             self.style_rag.embeddings.size > 0
             or (self.sticker_index is not None and self.sticker_index.embeddings.size > 0)
         )
         if not needs_embedding or not text.strip():
+            return None
+        if self._client is None and not self.settings.gemini_api_key.strip():
             return None
         try:
             client = self._get_client()
@@ -251,29 +254,22 @@ class PanchobotAgent:
             f"{self.settings.target_person_name}: {bot_reply or ''}"
         )
         try:
-            client = self._get_client()
-            resp = client.models.generate_content(
-                model=self.settings.gemini_lite_model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ExtractedFactsResponse,
-                    temperature=0.1,
-                ),
+            llm = self._get_llm()
+            lite_model = self.settings.active_lite_model
+            res = llm.generate_structured(
+                model=lite_model,
+                prompt=prompt,
+                response_schema=ExtractedFactsResponse,
+                temperature=0.1,
             )
-            in_toks, out_toks = _extract_usage_tokens(resp)
             self.memory.log_token_usage(
                 chat_id=chat_id,
-                model=self.settings.gemini_lite_model,
+                model=lite_model,
                 operation="memory_extract",
-                input_tokens=in_toks,
-                output_tokens=out_toks,
+                input_tokens=res.input_tokens,
+                output_tokens=res.output_tokens,
             )
-            parsed = (
-                ExtractedFactsResponse.model_validate(resp.parsed)
-                if getattr(resp, "parsed", None) is not None
-                else ExtractedFactsResponse.model_validate_json(resp.text or "{}")
-            )
+            parsed = ExtractedFactsResponse.model_validate(res.parsed)
         except Exception:
             return []
 
@@ -350,31 +346,24 @@ class PanchobotAgent:
             "Respondé ahora como esta persona."
         )
 
-        client = self._get_client()
-        raw_resp = client.models.generate_content(
-            model=self.settings.gemini_chat_model,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=AgentResponse,
-                temperature=0.8,
-            ),
+        llm = self._get_llm()
+        chat_model = self.settings.active_chat_model
+        res = llm.generate_structured(
+            model=chat_model,
+            prompt=user_prompt,
+            system_instruction=system_instruction,
+            response_schema=AgentResponse,
+            temperature=0.8,
         )
-        in_toks, out_toks = _extract_usage_tokens(raw_resp)
         self.memory.log_token_usage(
             chat_id=chat_id,
-            model=self.settings.gemini_chat_model,
+            model=chat_model,
             operation="chat_reply",
-            input_tokens=in_toks,
-            output_tokens=out_toks,
+            input_tokens=res.input_tokens,
+            output_tokens=res.output_tokens,
         )
 
-        parsed = (
-            AgentResponse.model_validate(raw_resp.parsed)
-            if getattr(raw_resp, "parsed", None) is not None
-            else AgentResponse.model_validate_json(raw_resp.text or "{}")
-        )
+        parsed = AgentResponse.model_validate(res.parsed)
         valid_sticker_id, sticker_path = self._validate_sticker_id(parsed.sticker_id)
         final_response = parsed.model_copy(update={"sticker_id": valid_sticker_id})
 
@@ -410,7 +399,7 @@ class PanchobotAgent:
             retrieved_facts=retrieved_facts,
             candidate_stickers=candidate_stickers,
             extracted_facts=extracted_facts,
-            used_model=self.settings.gemini_chat_model,
+            used_model=chat_model,
         )
 
     def announce(self, request: AnnouncementRequest) -> AgentResponse:
@@ -448,29 +437,22 @@ class PanchobotAgent:
             "Escribí el mensaje tal como se lo dirías al grupo o persona."
         )
 
-        client = self._get_client()
-        raw_resp = client.models.generate_content(
-            model=self.settings.gemini_lite_model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                response_mime_type="application/json",
-                response_schema=AgentResponse,
-                temperature=0.7,
-            ),
+        llm = self._get_llm()
+        lite_model = self.settings.active_lite_model
+        res = llm.generate_structured(
+            model=lite_model,
+            prompt=prompt,
+            system_instruction=system_instruction,
+            response_schema=AgentResponse,
+            temperature=0.7,
         )
-        in_toks, out_toks = _extract_usage_tokens(raw_resp)
         self.memory.log_token_usage(
             chat_id=request.chat_id,
-            model=self.settings.gemini_lite_model,
+            model=lite_model,
             operation=f"announce_{request.kind}",
-            input_tokens=in_toks,
-            output_tokens=out_toks,
+            input_tokens=res.input_tokens,
+            output_tokens=res.output_tokens,
         )
-        parsed = (
-            AgentResponse.model_validate(raw_resp.parsed)
-            if getattr(raw_resp, "parsed", None) is not None
-            else AgentResponse.model_validate_json(raw_resp.text or "{}")
-        )
+        parsed = AgentResponse.model_validate(res.parsed)
         valid_sticker_id, _ = self._validate_sticker_id(parsed.sticker_id)
         return parsed.model_copy(update={"sticker_id": valid_sticker_id})

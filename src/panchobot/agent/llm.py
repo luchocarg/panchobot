@@ -1,0 +1,236 @@
+"""Capa de proveedores LLM desacoplada (Gemini y OpenAI-compatible: Groq, GitHub Models, Ollama)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Protocol, TypeVar
+
+import httpx
+from google import genai
+from google.genai import types
+from pydantic import BaseModel
+
+from panchobot.config import Settings
+
+T = TypeVar("T", bound=BaseModel)
+
+JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class StructuredLLMResult:
+    """Resultado estructurado de una llamada LLM con conteo de tokens."""
+
+    parsed: BaseModel
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str = ""
+
+
+class LLMProvider(Protocol):
+    """Interfaz común para cualquier backend LLM (Gemini u OpenAI-compatible)."""
+
+    def generate_structured(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        response_schema: type[T],
+        system_instruction: str | None = None,
+        images_png: Sequence[bytes] = (),
+        temperature: float = 0.7,
+    ) -> StructuredLLMResult: ...
+
+
+def _extract_json_object(raw_text: str) -> str:
+    """Extrae el primer objeto JSON válido incluso si el modelo agregó texto o fences."""
+    text = raw_text.strip()
+    if not text:
+        return "{}"
+    fence_match = JSON_FENCE_RE.search(text)
+    if fence_match:
+        return fence_match.group(1).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return text[start : end + 1]
+    return text
+
+
+def _schema_instruction(response_schema: type[BaseModel]) -> str:
+    schema_json = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
+    return (
+        "\n\nRespondé ÚNICAMENTE con un objeto JSON válido (sin markdown, sin texto extra) "
+        f"que cumpla exactamente este JSON Schema:\n{schema_json}"
+    )
+
+
+class GeminiLLMProvider:
+    """Adaptador sobre el SDK oficial google-genai."""
+
+    def __init__(self, api_key: str, client: genai.Client | None = None) -> None:
+        if client is None and not api_key.strip():
+            raise ValueError("GEMINI_API_KEY es obligatoria para usar el proveedor 'gemini'.")
+        self.client = client or genai.Client(api_key=api_key)
+
+    def generate_structured(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        response_schema: type[T],
+        system_instruction: str | None = None,
+        images_png: Sequence[bytes] = (),
+        temperature: float = 0.7,
+    ) -> StructuredLLMResult:
+        contents: list[object] = [
+            types.Part.from_bytes(data=img, mime_type="image/png") for img in images_png
+        ]
+        contents.append(prompt)
+        payload_contents: object = contents if images_png else prompt
+
+        cfg_kwargs: dict[str, object] = {
+            "response_mime_type": "application/json",
+            "response_schema": response_schema,
+            "temperature": temperature,
+        }
+        if system_instruction:
+            cfg_kwargs["system_instruction"] = system_instruction
+
+        resp = self.client.models.generate_content(
+            model=model,
+            contents=payload_contents,
+            config=types.GenerateContentConfig(**cfg_kwargs),  # type: ignore[arg-type]
+        )
+        meta = getattr(resp, "usage_metadata", None)
+        in_toks = int(getattr(meta, "prompt_token_count", 0) or 0) if meta else 0
+        out_toks = int(getattr(meta, "candidates_token_count", 0) or 0) if meta else 0
+
+        if getattr(resp, "parsed", None) is not None:
+            parsed = response_schema.model_validate(resp.parsed)
+        else:
+            parsed = response_schema.model_validate_json(_extract_json_object(resp.text or "{}"))
+
+        return StructuredLLMResult(
+            parsed=parsed,
+            input_tokens=in_toks,
+            output_tokens=out_toks,
+            model=model,
+        )
+
+
+class OpenAICompatibleProvider:
+    """Adaptador HTTP liviano compatible con Groq, OpenRouter, GitHub Models, Mistral y Ollama."""
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.groq.com/openai/v1",
+        timeout_seconds: float = 60.0,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self.api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self._http = http_client
+
+    def _post_chat_completions(self, payload: dict[str, object]) -> dict[str, object]:
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        if self._http is not None:
+            resp = self._http.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            return resp.json()
+
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            resp = client.post(url, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Error HTTP {resp.status_code} en {self.base_url}: {resp.text[:400]}"
+                )
+            return resp.json()
+
+    def generate_structured(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        response_schema: type[T],
+        system_instruction: str | None = None,
+        images_png: Sequence[bytes] = (),
+        temperature: float = 0.7,
+    ) -> StructuredLLMResult:
+        messages: list[dict[str, object]] = []
+        sys_text = (system_instruction or "").strip() + _schema_instruction(response_schema)
+        messages.append({"role": "system", "content": sys_text.strip()})
+
+        if images_png:
+            user_content: list[dict[str, object]] = [{"type": "text", "text": prompt}]
+            for img in images_png:
+                b64 = base64.b64encode(img).decode("ascii")
+                user_content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{b64}"},
+                    }
+                )
+            messages.append({"role": "user", "content": user_content})
+        else:
+            messages.append({"role": "user", "content": prompt})
+
+        payload: dict[str, object] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+        }
+        data = self._post_chat_completions(payload)
+        choices = data.get("choices") or []
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("La respuesta OpenAI-compatible no incluyó choices.")
+        message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+        raw_content = str(message.get("content") or "{}")
+
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        in_toks = int(usage.get("prompt_tokens", 0) or 0)
+        out_toks = int(usage.get("completion_tokens", 0) or 0)
+
+        cleaned_json = _extract_json_object(raw_content)
+        parsed = response_schema.model_validate_json(cleaned_json)
+        return StructuredLLMResult(
+            parsed=parsed,
+            input_tokens=in_toks,
+            output_tokens=out_toks,
+            model=model,
+        )
+
+
+def build_llm_provider(
+    settings: Settings,
+    gemini_client: genai.Client | None = None,
+) -> LLMProvider:
+    """Construye el proveedor LLM configurado en Settings (gemini u openai_compat)."""
+    if gemini_client is not None:
+        return GeminiLLMProvider(
+            api_key=settings.gemini_api_key or "injected",
+            client=gemini_client,
+        )
+
+    provider = settings.llm_provider.strip().lower()
+    if provider == "openai_compat":
+        return OpenAICompatibleProvider(
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+        )
+    if provider == "gemini":
+        return GeminiLLMProvider(api_key=settings.gemini_api_key)
+    raise ValueError(
+        f"LLM_PROVIDER no soportado: {settings.llm_provider!r} (usar 'gemini' o 'openai_compat')"
+    )
