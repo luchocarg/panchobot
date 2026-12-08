@@ -48,14 +48,14 @@ Exportaciones WhatsApp (.txt + .webp)
 - [x] Tests unitarios con exports sintéticos (grupos, 1 a 1, multilínea, adjuntos y verificación de que no se filtra ningún nombre original).
 
 ### Hito 1.2 — Catálogo inteligente de stickers (`.webp`)
-- [ ] Escanear todos los `.webp` referenciados en los chats y filtrar los enviados por la persona objetivo.
-- [ ] **Deduplicación automática:** agrupar duplicados exactos (SHA-256) y visualmente idénticos (perceptual hash) en un único `sticker_id`, contabilizando frecuencia de uso.
-- [ ] Soporte para stickers estáticos y **animados** (extraer 1–3 *keyframes* representativos con Pillow para enviar a Gemini Vision).
-- [ ] Generación automática de ficha por sticker combinando:
+- [x] Escanear todos los `.webp` referenciados en los chats y filtrar los enviados por la persona objetivo.
+- [x] **Deduplicación automática:** agrupar duplicados exactos (SHA-256) y visualmente idénticos (perceptual hash) en un único `sticker_id`, contabilizando frecuencia de uso.
+- [x] Soporte para stickers estáticos y **animados** (extraer 1–3 *keyframes* representativos con Pillow para enviar a Gemini Vision).
+- [x] Generación automática de ficha por sticker combinando:
   - Descripción visual y texto embebido (Gemini Vision).
   - Muestras anonimizadas del contexto real en que la persona lo envió.
   - Emoción, intención, disparadores de uso y frecuencia.
-- [ ] Indexar embeddings del catálogo de stickers para recuperación semántica rápida.
+- [x] Indexar embeddings del catálogo de stickers para recuperación semántica rápida.
 
 ### Hito 1.3 — Perfil de estilo, RAG y memoria persistente
 - [ ] **Extracción de perfil de estilo:** script que analiza estadísticas del corpus (longitud media, muletillas, signos de puntuación, risa típica, uso de mayúsculas, frecuencia de stickers) y genera una guía de personalidad editable (`data/processed/persona_profile.md`).

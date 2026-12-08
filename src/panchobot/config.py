@@ -34,7 +34,7 @@ class Settings(BaseSettings):
 
     gemini_chat_model: str = Field(default="gemini-2.5-flash")
     gemini_lite_model: str = Field(default="gemini-2.5-flash-lite")
-    gemini_embedding_model: str = Field(default="text-embedding-004")
+    gemini_embedding_model: str = Field(default="gemini-embedding-001")
 
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000)
