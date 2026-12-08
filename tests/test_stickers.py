@@ -17,7 +17,11 @@ from panchobot.stickers.cataloger import (
 )
 from panchobot.stickers.dedup import build_deduplicated_catalog, load_catalog, save_catalog
 from panchobot.stickers.frames import extract_keyframes, inspect_sticker_image, phash_distance
-from panchobot.stickers.models import StickerVisionAnalysis
+from panchobot.stickers.models import (
+    StickerBatchItem,
+    StickerVisionAnalysis,
+    StickerVisionBatchResponse,
+)
 
 
 def _make_static_webp(path: Path, color: tuple[int, int, int], shape: str = "rect") -> None:
@@ -59,6 +63,34 @@ class _FakeModels:
         self.vision_calls += 1
         # Confirmar que recibió al menos 1 frame PNG + 1 prompt de texto
         assert len(contents) >= 2
+        schema = getattr(config, "response_schema", None)
+        if schema is StickerVisionBatchResponse:
+            return SimpleNamespace(
+                parsed=StickerVisionBatchResponse(
+                    items=[
+                        StickerBatchItem(
+                            sticker_id="stk_0001",
+                            analysis=StickerVisionAnalysis(
+                                short_label="Gato burlón",
+                                visual_description="Gato riéndose en lote",
+                                embedded_text="JAJA",
+                                emotions=["burla", "risa"],
+                                usage_triggers=["chiste"],
+                            ),
+                        ),
+                        StickerBatchItem(
+                            sticker_id="stk_0002",
+                            analysis=StickerVisionAnalysis(
+                                short_label="Animación festejo",
+                                visual_description="Festejo animado en lote",
+                                embedded_text="",
+                                emotions=["alegría", "festejo"],
+                                usage_triggers=["celebración"],
+                            ),
+                        ),
+                    ]
+                )
+            )
         label = "Gato burlón" if self.vision_calls == 1 else "Animación festejo"
         emotions = ["burla", "risa"] if self.vision_calls == 1 else ["alegría", "festejo"]
         return SimpleNamespace(
@@ -283,3 +315,48 @@ def test_vision_cataloger_resumable_and_vector_search(tmp_path: Path) -> None:
     assert len(results) == 2
     assert results[0].sticker_id == "stk_0001"
     assert results[0].short_label == "Gato burlón"
+
+
+def test_vision_cataloger_batch_mode(tmp_path: Path) -> None:
+    raw_chat = tmp_path / "raw" / "grupo_test"
+    raw_chat.mkdir(parents=True)
+    _make_static_webp(raw_chat / "STK-001.webp", (200, 40, 40), shape="rect")
+    _make_animated_webp(raw_chat / "STK-002.webp", n_frames=4)
+
+    base = datetime(2025, 5, 1, 18, 0, 0)
+    messages = [
+        ChatMessage(
+            chat_id="grupo_test",
+            is_group=True,
+            timestamp=base,
+            sender="Target",
+            is_target=True,
+            sticker_file="STK-001.webp",
+        ),
+        ChatMessage(
+            chat_id="grupo_test",
+            is_group=True,
+            timestamp=base + timedelta(seconds=30),
+            sender="Target",
+            is_target=True,
+            sticker_file="STK-002.webp",
+        ),
+    ]
+    messages_jsonl = tmp_path / "processed" / "messages_anonymized.jsonl"
+    export_jsonl(messages, messages_jsonl)
+
+    catalog, _ = build_deduplicated_catalog(
+        messages_jsonl=messages_jsonl,
+        raw_dir=tmp_path / "raw",
+        output_stickers_dir=tmp_path / "processed" / "stickers",
+        data_dir=tmp_path,
+    )
+    catalog_path = tmp_path / "processed" / "sticker_catalog.json"
+    fake_client = _FakeGeminiClient()
+    cataloger = GeminiStickerCataloger(api_key="dummy", client=fake_client)  # type: ignore[arg-type]
+
+    cataloger.analyze_catalog(catalog, tmp_path, catalog_path, batch_size=10)
+    assert fake_client.models.vision_calls == 1
+    assert catalog.analyzed_count == 2
+    assert catalog.stickers[0].analysis is not None
+    assert catalog.stickers[1].analysis is not None

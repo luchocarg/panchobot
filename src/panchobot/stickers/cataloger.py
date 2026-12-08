@@ -19,6 +19,7 @@ from panchobot.stickers.models import (
     StickerEntry,
     StickerSearchResult,
     StickerVisionAnalysis,
+    StickerVisionBatchResponse,
 )
 
 VISION_PROMPT_TEMPLATE = (
@@ -131,6 +132,65 @@ class GeminiStickerCataloger:
             return StickerVisionAnalysis.model_validate(response.parsed)
         return StickerVisionAnalysis.model_validate_json(response.text or "{}")
 
+    def analyze_stickers_batch(
+        self,
+        entries: Sequence[StickerEntry],
+        data_dir: Path,
+        max_frames_per_sticker: int = 2,
+        max_size: int = 384,
+    ) -> dict[str, StickerVisionAnalysis]:
+        """Analiza múltiples stickers en una sola llamada a Gemini Vision para ahorrar cuota."""
+        contents: list[object] = [
+            (
+                "Analizá el siguiente lote de stickers de WhatsApp enviados por la misma persona.\n"
+                "Cada bloque empieza con su sticker_id exacto, seguido de sus frame(s) y contexto "
+                "real anonimizado.\n"
+                "Devolvé en items exactamente una ficha en español (río platense / neutro natural) "
+                "por cada sticker_id recibido, respetando el sticker_id exacto."
+            )
+        ]
+        valid_ids: set[str] = set()
+        for entry in entries:
+            sticker_path = data_dir / entry.canonical_path
+            if not sticker_path.exists():
+                continue
+            keyframes = extract_keyframes(
+                sticker_path,
+                max_frames=max_frames_per_sticker,
+                max_size=max_size,
+            )
+            kind = "animado" if entry.is_animated else "estático"
+            contents.append(
+                f"\n--- STICKER {entry.sticker_id} ({kind}, {entry.use_count} usos) ---\n"
+                f"Contexto real:\n{_format_context_block(entry)}"
+            )
+            for frame_png in keyframes:
+                contents.append(types.Part.from_bytes(data=frame_png, mime_type="image/png"))
+            valid_ids.add(entry.sticker_id)
+
+        if not valid_ids:
+            return {}
+
+        response = self.client.models.generate_content(
+            model=self.vision_model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=StickerVisionBatchResponse,
+                temperature=0.2,
+            ),
+        )
+        if getattr(response, "parsed", None) is not None:
+            batch = StickerVisionBatchResponse.model_validate(response.parsed)
+        else:
+            batch = StickerVisionBatchResponse.model_validate_json(response.text or "{}")
+
+        return {
+            item.sticker_id: item.analysis
+            for item in batch.items
+            if item.sticker_id in valid_ids
+        }
+
     def analyze_catalog(
         self,
         catalog: StickerCatalog,
@@ -141,9 +201,10 @@ class GeminiStickerCataloger:
         force: bool = False,
         delay_seconds: float = 0.0,
         checkpoint_every: int = 5,
+        batch_size: int = 1,
     ) -> StickerCatalog:
-        """Analiza stickers de forma incremental y reanudable guardando checkpoints."""
-        processed_now = 0
+        """Analiza stickers de forma incremental y reanudable (individual o por lotes)."""
+        pending: list[StickerEntry] = []
         for entry in catalog.stickers:
             if entry.use_count < min_uses:
                 continue
@@ -151,13 +212,29 @@ class GeminiStickerCataloger:
                 if not entry.search_text:
                     entry.search_text = build_search_text(entry)
                 continue
-            if max_stickers is not None and processed_now >= max_stickers:
+            if (data_dir / entry.canonical_path).exists():
+                pending.append(entry)
+            if max_stickers is not None and len(pending) >= max_stickers:
                 break
 
-            sticker_path = data_dir / entry.canonical_path
-            if not sticker_path.exists():
-                continue
+        if batch_size > 1:
+            by_id = {e.sticker_id: e for e in pending}
+            for start in range(0, len(pending), batch_size):
+                chunk = pending[start : start + batch_size]
+                results = self.analyze_stickers_batch(chunk, data_dir=data_dir)
+                for sid, analysis in results.items():
+                    entry = by_id[sid]
+                    entry.analysis = analysis
+                    entry.search_text = build_search_text(entry)
+                catalog.analyzed_count = sum(1 for e in catalog.stickers if e.analysis is not None)
+                save_catalog(catalog, catalog_path)
+                if delay_seconds > 0 and start + batch_size < len(pending):
+                    time.sleep(delay_seconds)
+            return catalog
 
+        processed_now = 0
+        for entry in pending:
+            sticker_path = data_dir / entry.canonical_path
             entry.analysis = self.analyze_sticker(entry, sticker_path)
             entry.search_text = build_search_text(entry)
             processed_now += 1

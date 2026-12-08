@@ -52,6 +52,7 @@ def run_vision_and_embeddings(
     vision_model: str | None = None,
     embed_only: bool = False,
     delay_seconds: float = 0.0,
+    batch_size: int = 10,
 ) -> dict[str, int]:
     """Ejecuta análisis con Gemini Vision (opcional) y construye el índice vectorial."""
     catalog_path = settings.processed_dir / "sticker_catalog.json"
@@ -74,6 +75,7 @@ def run_vision_and_embeddings(
             max_stickers=max_stickers,
             force=force,
             delay_seconds=delay_seconds,
+            batch_size=batch_size,
         )
 
     index = StickerVectorIndex.build_from_catalog(catalog, cataloger)
@@ -109,6 +111,12 @@ def main() -> None:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--vision-model", default=None)
     parser.add_argument("--delay-seconds", type=float, default=0.0)
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=10,
+        help="Cantidad de stickers analizados por cada llamada a Gemini Vision (ahorra RPD).",
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -138,6 +146,7 @@ def main() -> None:
         vision_model=args.vision_model,
         embed_only=args.embed_only,
         delay_seconds=args.delay_seconds,
+        batch_size=args.batch_size,
     )
     print(json.dumps(stats, ensure_ascii=False, indent=2))
 

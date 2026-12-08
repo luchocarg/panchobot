@@ -37,6 +37,19 @@ class StickerVisionAnalysis(BaseModel):
     )
 
 
+class StickerBatchItem(BaseModel):
+    """Resultado individual dentro de una respuesta por lote de Gemini Vision."""
+
+    sticker_id: str = Field(description="ID exacto del sticker analizado (ej. stk_0016).")
+    analysis: StickerVisionAnalysis
+
+
+class StickerVisionBatchResponse(BaseModel):
+    """Respuesta estructurada para analizar múltiples stickers en una sola llamada."""
+
+    items: list[StickerBatchItem] = Field(default_factory=list)
+
+
 class StickerEntry(BaseModel):
     """Entrada canónica de un sticker único deduplicado."""
 
