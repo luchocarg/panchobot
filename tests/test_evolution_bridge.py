@@ -91,7 +91,10 @@ def _build_bridge_client(
                 200,
                 json={
                     "participants": [
-                        {"id": "56912345678@s.whatsapp.net"},
+                        {
+                            "id": "198818532471012@lid",
+                            "phoneNumber": "56912345678@s.whatsapp.net",
+                        },
                         {"id": "56900000001@s.whatsapp.net"},
                     ]
                 },
@@ -215,7 +218,7 @@ def test_evolution_webhook_auth_whitelist_sync_and_media_sticker(tmp_path: Path)
     )
     assert r_sync.status_code == 200
     assert r_sync.json()["status"] == "synced"
-    assert r_sync.json()["synced_count"] == 2
+    assert r_sync.json()["synced_count"] == 3  # @lid + phoneNumber + owner
 
     # 4. Privado desde el miembro recién sincronizado -> responde texto + sticker .webp
     r_priv = client.post(

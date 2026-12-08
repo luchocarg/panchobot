@@ -80,6 +80,7 @@ class EvolutionClient:
         }
         if webhook_url.strip():
             payload["webhook"] = {
+                "enabled": True,
                 "url": webhook_url.strip(),
                 "byEvents": False,
                 "base64": False,
@@ -155,11 +156,15 @@ class EvolutionClient:
         participants = data.get("participants", []) if isinstance(data, dict) else []
         jids: list[str] = []
         for p in participants:
-            if isinstance(p, dict) and p.get("id"):
-                jids.append(str(p["id"]))
-            elif isinstance(p, str):
-                jids.append(p)
-        return jids
+            if isinstance(p, dict):
+                # Guardar tanto id (@lid) como phoneNumber (@s.whatsapp.net) para grupos y privados
+                for field in ("id", "phoneNumber", "lid", "jid"):
+                    val = p.get(field)
+                    if isinstance(val, str) and val.strip():
+                        jids.append(val.strip())
+            elif isinstance(p, str) and p.strip():
+                jids.append(p.strip())
+        return list(dict.fromkeys(jids))
 
     def download_media_base64(self, message_data: dict[str, Any]) -> tuple[bytes, str]:
         """Descarga la media de un mensaje (o mensaje citado) vía Evolution API."""
