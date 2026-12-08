@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -35,6 +36,8 @@ from panchobot.config import Settings, get_settings
 from panchobot.memory.models import UsageStats
 from panchobot.tools.events import EventReminderStore, OutboxMessage, ScheduledItem
 from panchobot.tools.media import TempMediaStore
+
+logger = logging.getLogger(__name__)
 
 
 def _sticker_url(sticker_id: str | None) -> str | None:
@@ -87,6 +90,26 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Sincronización best-effort del Grupo Admin al arrancar FastAPI
+        if cfg.admin_group_id.strip() and evo_client.is_configured:
+            try:
+                members = await asyncio.to_thread(
+                    evo_client.fetch_group_participants,
+                    cfg.admin_group_id,
+                )
+                synced, total = access.sync_admin_members(members)
+                logger.info(
+                    "Auto-sync inicial del Grupo Admin: %d miembros (%d admins totales).",
+                    synced,
+                    total,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Auto-sync inicial de admins omitido (%s: %s).",
+                    type(exc).__name__,
+                    exc,
+                )
+
         task: asyncio.Task[None] | None = None
         if enable_scheduler:
             async def _scheduler_loop() -> None:
@@ -179,7 +202,16 @@ def create_app(
             is_mentioned=req.is_mentioned,
             explicit_is_admin=req.is_admin,
         )
+        resolved_type = access.resolve_chat_type(req.chat_id, req.chat_type)
         if not decision.allowed:
+            if resolved_type != "private":
+                bot_agent.memory.add_message(
+                    chat_id=req.chat_id,
+                    sender_alias=req.sender_alias,
+                    text=req.message,
+                    is_bot=False,
+                    timestamp=req.timestamp,
+                )
             if decision.notify_phrase_category is not None:
                 ann = bot_agent.announce(
                     AnnouncementRequest(
@@ -200,7 +232,6 @@ def create_app(
                 is_admin=decision.is_admin,
             )
 
-        resolved_type = access.resolve_chat_type(req.chat_id, req.chat_type)
         is_group = resolved_type != "private"
         turn_res = bot_agent.reply(
             chat_id=req.chat_id,

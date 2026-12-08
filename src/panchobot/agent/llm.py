@@ -20,7 +20,26 @@ from panchobot.config import Settings
 T = TypeVar("T", bound=BaseModel)
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
-RETRY_IN_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)s", re.IGNORECASE)
+RETRY_IN_RE = re.compile(
+    r"try again in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)?s?",
+    re.IGNORECASE,
+)
+DAILY_LIMIT_RE = re.compile(r"\b(?:tokens per day|requests per day|tpd|rpd)\b", re.IGNORECASE)
+
+
+class LLMRateLimitError(RuntimeError):
+    """Error HTTP 429 de cuota/rate-limit del proveedor LLM."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        is_daily_limit: bool = False,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.is_daily_limit = is_daily_limit
+        self.retry_after_seconds = retry_after_seconds
 
 
 @dataclass(frozen=True)
@@ -138,27 +157,38 @@ class OpenAICompatibleProvider:
         api_key: str,
         base_url: str = "https://api.groq.com/openai/v1",
         timeout_seconds: float = 60.0,
-        max_retries: int = 3,
+        max_retries: int = 2,
+        max_retry_wait_seconds: float = 15.0,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
+        self.max_retry_wait_seconds = max_retry_wait_seconds
         self._http = http_client
 
     @staticmethod
-    def _retry_wait_seconds(resp: httpx.Response, attempt: int) -> float:
+    def _parse_retry_after(resp: httpx.Response) -> float | None:
         retry_after = resp.headers.get("retry-after")
         if retry_after:
             try:
-                return min(60.0, max(1.0, float(retry_after) + 0.5))
+                return max(0.5, float(retry_after))
             except ValueError:
                 pass
         m = RETRY_IN_RE.search(resp.text)
-        if m:
-            return min(60.0, max(1.0, float(m.group(1)) + 1.0))
-        return min(30.0, float(2 ** (attempt + 1)))
+        if m and any(m.groups()):
+            hours = float(m.group(1) or 0)
+            minutes = float(m.group(2) or 0)
+            seconds = float(m.group(3) or 0)
+            total = hours * 3600.0 + minutes * 60.0 + seconds
+            if total > 0:
+                return total
+        return None
+
+    @staticmethod
+    def _is_daily_limit(resp: httpx.Response) -> bool:
+        return bool(DAILY_LIMIT_RE.search(resp.text))
 
     def _post_chat_completions(self, payload: dict[str, object]) -> dict[str, object]:
         url = f"{self.base_url}/chat/completions"
@@ -173,8 +203,22 @@ class OpenAICompatibleProvider:
                 with httpx.Client(timeout=self.timeout_seconds) as client:
                     resp = client.post(url, headers=headers, json=payload)
 
-            if resp.status_code == 429 and attempt < self.max_retries:
-                wait_s = self._retry_wait_seconds(resp, attempt)
+            if resp.status_code == 429:
+                is_daily = self._is_daily_limit(resp)
+                retry_after = self._parse_retry_after(resp)
+                wait_s = (
+                    retry_after + 0.5
+                    if retry_after is not None
+                    else float(2 ** (attempt + 1))
+                )
+                # No bloquear hilos esperando cuotas diarias (TPD/RPD) ni esperas largas:
+                # fallar rápido para habilitar fallback automático al modelo liviano.
+                if is_daily or wait_s > self.max_retry_wait_seconds or attempt >= self.max_retries:
+                    raise LLMRateLimitError(
+                        f"Rate limit HTTP 429 en {self.base_url}: {resp.text[:400]}",
+                        is_daily_limit=is_daily,
+                        retry_after_seconds=retry_after,
+                    )
                 time.sleep(wait_s)
                 continue
 
@@ -184,7 +228,7 @@ class OpenAICompatibleProvider:
                 )
             return resp.json()
 
-        raise RuntimeError(f"Se agotaron los reintentos HTTP 429 en {self.base_url}.")
+        raise LLMRateLimitError(f"Se agotaron los reintentos HTTP 429 en {self.base_url}.")
 
     def generate_structured(
         self,

@@ -70,6 +70,20 @@ class Settings(BaseSettings):
     general_group_id: str = Field(default="")
     owner_jid: str = Field(default="")
     bot_jid: str = Field(default="")
+    group_require_mention: bool = Field(
+        default=True,
+        description=(
+            "Si es True, en todos los grupos (Admin y General) el chat natural solo responde "
+            "cuando mencionan, nombran o responden un mensaje del bot (comandos ! siguen libres)."
+        ),
+    )
+    bot_trigger_names: str = Field(
+        default="panchobot",
+        description=(
+            "Palabras/apodos adicionales separados por coma que disparan respuesta en grupos "
+            "además de TARGET_PERSON_NAME (ej. 'panchobot,bancho')."
+        ),
+    )
     non_admin_cooldown_seconds: int = Field(default=30, ge=0)
     max_audio_seconds: int = Field(default=600, gt=0)
     max_sticker_video_seconds: int = Field(default=10, gt=0)
@@ -115,6 +129,23 @@ class Settings(BaseSettings):
         seen: set[str] = set()
         unique: list[str] = []
         for name in names:
+            key = name.casefold()
+            if name and key not in seen:
+                seen.add(key)
+                unique.append(name)
+        return unique
+
+    @property
+    def all_bot_trigger_names(self) -> list[str]:
+        """Nombres/apodos que activan al bot cuando alguien lo nombra en un grupo."""
+        candidates = [self.target_person_name.strip()]
+        if self.bot_trigger_names.strip():
+            candidates.extend(
+                alias.strip() for alias in self.bot_trigger_names.split(",") if alias.strip()
+            )
+        seen: set[str] = set()
+        unique: list[str] = []
+        for name in candidates:
             key = name.casefold()
             if name and key not in seen:
                 seen.add(key)

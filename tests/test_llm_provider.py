@@ -163,3 +163,72 @@ def test_openai_compatible_provider_retries_on_429(monkeypatch) -> None:
     )
     assert calls == 2
     assert AgentResponse.model_validate(res.parsed).text == "listo xd"
+
+
+def test_openai_compatible_fails_fast_on_tpd_and_agent_falls_back_to_lite(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sleep_calls: list[float] = []
+    monkeypatch.setattr("panchobot.agent.llm.time.sleep", lambda s: sleep_calls.append(s))
+
+    requested_models: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        model = str(body["model"])
+        requested_models.append(model)
+        if model == "openai/gpt-oss-120b":
+            return httpx.Response(
+                429,
+                text=(
+                    '{"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` '
+                    'on tokens per day (TPD): Limit 200000, Used 199794. '
+                    'Please try again in 9m16.416s."}}'
+                ),
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "text": "todo tranqui por aca",
+                                    "sticker_id": None,
+                                    "reasoning": None,
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 12},
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openai_compat",
+        llm_base_url="https://api.groq.com/openai/v1",
+        llm_api_key="gsk_fake",
+        llm_chat_model="openai/gpt-oss-120b",
+        llm_lite_model="openai/gpt-oss-20b",
+        data_dir=tmp_path,
+    )
+    prov = OpenAICompatibleProvider(
+        api_key="gsk_fake",
+        base_url="https://api.groq.com/openai/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    agent = PanchobotAgent(
+        settings=settings,
+        memory_store=MemoryStore(tmp_path / "store" / "memory.db"),
+        style_rag=StyleRagIndex(records=[]),
+        llm_provider=prov,
+    )
+    turn = agent.reply("c_tpd", "Persona_A", "todo bien?", extract_memory=False)
+    assert turn.response.text == "todo tranqui por aca"
+    assert turn.used_model == "openai/gpt-oss-20b"
+    assert requested_models == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+    # TPD debe fallar rápido sin bloquear el hilo en time.sleep
+    assert sleep_calls == []

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 from datetime import datetime
 
 from google import genai
 
-from panchobot.agent.llm import LLMProvider, build_llm_provider
+from panchobot.agent.llm import LLMProvider, LLMRateLimitError, build_llm_provider
 from panchobot.agent.models import (
     AgentResponse,
     AgentTurnResult,
@@ -25,6 +26,8 @@ from panchobot.memory.store import MemoryStore
 from panchobot.stickers.cataloger import StickerVectorIndex
 from panchobot.stickers.dedup import load_catalog
 from panchobot.stickers.models import StickerCatalog, StickerEntry, StickerSearchResult
+
+logger = logging.getLogger(__name__)
 
 MEMORY_CUE_RE = re.compile(
     r"\b(?:me mud\w*|cumpl\w*|trabaj\w*|labur\w*|estudi\w*|facu\w*|parcial\w*|examen\w*|viaj\w*|"
@@ -364,16 +367,37 @@ class PanchobotAgent:
 
         llm = self._get_llm()
         chat_model = self.settings.active_chat_model
-        res = llm.generate_structured(
-            model=chat_model,
-            prompt=user_prompt,
-            system_instruction=system_instruction,
-            response_schema=AgentResponse,
-            temperature=0.8,
-        )
+        used_model = chat_model
+        try:
+            res = llm.generate_structured(
+                model=chat_model,
+                prompt=user_prompt,
+                system_instruction=system_instruction,
+                response_schema=AgentResponse,
+                temperature=0.8,
+            )
+        except LLMRateLimitError as exc:
+            lite_model = self.settings.active_lite_model
+            if lite_model and lite_model != chat_model:
+                logger.warning(
+                    "Rate limit en %s (%s); haciendo fallback automático a %s",
+                    chat_model,
+                    "TPD/diario" if exc.is_daily_limit else "TPM/temporal",
+                    lite_model,
+                )
+                used_model = lite_model
+                res = llm.generate_structured(
+                    model=lite_model,
+                    prompt=user_prompt,
+                    system_instruction=system_instruction,
+                    response_schema=AgentResponse,
+                    temperature=0.8,
+                )
+            else:
+                raise
         self.memory.log_token_usage(
             chat_id=chat_id,
-            model=chat_model,
+            model=used_model,
             operation="chat_reply",
             input_tokens=res.input_tokens,
             output_tokens=res.output_tokens,
@@ -415,7 +439,7 @@ class PanchobotAgent:
             retrieved_facts=retrieved_facts,
             candidate_stickers=candidate_stickers,
             extracted_facts=extracted_facts,
-            used_model=chat_model,
+            used_model=used_model,
         )
 
     def announce(self, request: AnnouncementRequest) -> AgentResponse:

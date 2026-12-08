@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections import OrderedDict
@@ -19,6 +20,7 @@ from panchobot.tools.events import EventReminderStore
 from panchobot.tools.media import TempMediaStore
 
 MEDIA_COMMANDS = {"sticker", "transcribir"}
+logger = logging.getLogger(__name__)
 
 
 def _extract_message_text(msg_obj: dict[str, Any]) -> str:
@@ -36,11 +38,18 @@ def _extract_message_text(msg_obj: dict[str, Any]) -> str:
     return ""
 
 
-def _extract_context_info(msg_obj: dict[str, Any]) -> dict[str, Any]:
+def _extract_context_info(
+    msg_obj: dict[str, Any],
+    data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     for key in ("extendedTextMessage", "imageMessage", "videoMessage", "audioMessage"):
         sub = msg_obj.get(key)
         if isinstance(sub, dict) and isinstance(sub.get("contextInfo"), dict):
             return sub["contextInfo"]
+    if isinstance(msg_obj.get("contextInfo"), dict):
+        return msg_obj["contextInfo"]
+    if isinstance(data, dict) and isinstance(data.get("contextInfo"), dict):
+        return data["contextInfo"]
     return {}
 
 
@@ -59,7 +68,7 @@ def _detect_media_target(
             mime = str(sub.get("mimetype") or default_mime).split(";")[0].strip()
             return data, default_name, mime
 
-    ctx = _extract_context_info(msg_obj)
+    ctx = _extract_context_info(msg_obj, data)
     quoted = ctx.get("quotedMessage")
     if isinstance(quoted, dict):
         for key, default_name, default_mime in (
@@ -109,6 +118,42 @@ class EvolutionWebhookHandler:
         self._seen_ids: OrderedDict[str, None] = OrderedDict()
         self._seen_lock = threading.Lock()
         self._max_seen_ids = 1000
+        self._bot_sent_ids: OrderedDict[str, None] = OrderedDict()
+        self._max_bot_sent_ids = 2000
+
+    def _record_bot_sent_id(self, api_response: Any) -> None:
+        """Guarda el message_id del bot para detectar citas incluso con @lid."""
+        if not isinstance(api_response, dict):
+            return
+        key = api_response.get("key")
+        if not isinstance(key, dict):
+            return
+        sent_id = str(key.get("id") or "").strip()
+        if not sent_id:
+            return
+        with self._seen_lock:
+            self._bot_sent_ids[sent_id] = None
+            while len(self._bot_sent_ids) > self._max_bot_sent_ids:
+                self._bot_sent_ids.popitem(last=False)
+
+    def _is_bot_sent_id(self, stanza_id: str) -> bool:
+        clean = stanza_id.strip()
+        if not clean:
+            return False
+        with self._seen_lock:
+            return clean in self._bot_sent_ids
+
+    def _bot_identifiers(self, webhook_sender: str) -> tuple[set[str], set[str]]:
+        raw_jids: list[str] = []
+        if self.settings.bot_jid.strip():
+            raw_jids.extend(
+                j.strip().lower() for j in self.settings.bot_jid.split(",") if j.strip()
+            )
+        if webhook_sender.strip():
+            raw_jids.append(webhook_sender.strip().lower())
+        jids = set(raw_jids)
+        nums = {j.split("@")[0].split(":")[0] for j in jids if j.split("@")[0].split(":")[0]}
+        return jids, nums
 
     def _mark_and_check_duplicate(self, msg_id: str) -> bool:
         """Devuelve True si el message_id ya fue procesado (evita respuestas duplicadas)."""
@@ -135,26 +180,73 @@ class EvolutionWebhookHandler:
 
     def _detect_mentioned(
         self,
+        data: dict[str, Any],
         text: str,
         msg_obj: dict[str, Any],
         webhook_sender: str,
     ) -> bool:
-        bot_jid = (self.settings.bot_jid or webhook_sender or "").strip().lower()
-        bot_num = bot_jid.split("@")[0].split(":")[0] if bot_jid else ""
+        bot_jids, bot_nums = self._bot_identifiers(webhook_sender)
+        ctx = _extract_context_info(msg_obj, data)
 
-        ctx = _extract_context_info(msg_obj)
+        # 1. Mención explícita @bot en WhatsApp
         mentioned = [str(j).lower() for j in (ctx.get("mentionedJid") or [])]
-        if bot_jid and (bot_jid in mentioned or any(bot_num and bot_num in m for m in mentioned)):
+        if any(m in bot_jids or any(num in m for num in bot_nums) for m in mentioned):
+            return True
+
+        # 2. Respuesta (quote) directa a un mensaje enviado por el bot (funciona incluso con @lid)
+        stanza_id = str(ctx.get("stanzaId") or "").strip()
+        if self._is_bot_sent_id(stanza_id):
             return True
 
         quoted_participant = str(ctx.get("participant") or "").lower()
-        if bot_num and bot_num in quoted_participant:
+        if quoted_participant and (
+            quoted_participant in bot_jids or any(num in quoted_participant for num in bot_nums)
+        ):
             return True
 
-        target_name = self.settings.target_person_name.strip()
-        if target_name and re.search(rf"\b{re.escape(target_name)}\b", text, re.IGNORECASE):
-            return True
+        # 3. Llamado por nombre o apodos configurados (TARGET_PERSON_NAME + BOT_TRIGGER_NAMES)
+        for trigger in self.settings.all_bot_trigger_names:
+            if re.search(rf"\b{re.escape(trigger)}\b", text, re.IGNORECASE):
+                return True
         return False
+
+    def _format_message_with_quote(
+        self,
+        *,
+        data: dict[str, Any],
+        msg_obj: dict[str, Any],
+        clean_text: str,
+        webhook_sender: str,
+    ) -> str:
+        """Antepone el texto del mensaje citado (anonimizado) si hay reply."""
+        ctx = _extract_context_info(msg_obj, data)
+        quoted = ctx.get("quotedMessage")
+        if not isinstance(quoted, dict):
+            return clean_text
+
+        quoted_raw = _extract_message_text(quoted).strip()
+        if not quoted_raw:
+            return clean_text
+        quoted_clean = self.alias_mapper.sanitize_incoming_text(quoted_raw)
+        if len(quoted_clean) > 240:
+            quoted_clean = quoted_clean[:237].rstrip() + "..."
+
+        stanza_id = str(ctx.get("stanzaId") or "").strip()
+        quoted_participant = str(ctx.get("participant") or "").strip()
+        bot_jids, bot_nums = self._bot_identifiers(webhook_sender)
+        qp_lower = quoted_participant.lower()
+        is_bot_quote = self._is_bot_sent_id(stanza_id) or (
+            bool(qp_lower)
+            and (qp_lower in bot_jids or any(num in qp_lower for num in bot_nums))
+        )
+        if is_bot_quote:
+            quoted_author = self.settings.target_person_name
+        elif quoted_participant:
+            quoted_author = self.alias_mapper.get_alias(quoted_participant)
+        else:
+            quoted_author = "Alguien"
+
+        return f'[Respondiendo a {quoted_author}: "{quoted_clean}"]\n{clean_text}'
 
     def handle_webhook(self, payload: dict[str, Any]) -> dict[str, object]:
         """Procesa un evento webhook de Evolution API v2 sin exponer PII a LLMs."""
@@ -255,10 +347,17 @@ class EvolutionWebhookHandler:
             return {"status": "replied", "mode": "command", "reason": cmd_res.reason}
 
         # 2. Conversación natural
+        webhook_sender = str(payload.get("sender") or "")
+        message_for_memory = self._format_message_with_quote(
+            data=data,
+            msg_obj=msg_obj,
+            clean_text=clean_text,
+            webhook_sender=webhook_sender,
+        )
         is_mentioned = (
             True
-            if chat_type != "general_group"
-            else self._detect_mentioned(raw_text, msg_obj, str(payload.get("sender") or ""))
+            if chat_type == "private"
+            else self._detect_mentioned(data, raw_text, msg_obj, webhook_sender)
         )
         decision = self.access.check_chat_reply_allowed(
             chat_id=remote_jid,
@@ -268,6 +367,14 @@ class EvolutionWebhookHandler:
             is_mentioned=is_mentioned,
         )
         if not decision.allowed:
+            # Escucha pasiva de grupos (0 tokens): guarda contexto para futuras menciones y !resumen
+            if is_group:
+                self.agent.memory.add_message(
+                    chat_id=remote_jid,
+                    sender_alias=sender_alias,
+                    text=message_for_memory,
+                    is_bot=False,
+                )
             if decision.notify_phrase_category is not None:
                 ann = self.agent.announce(
                     AnnouncementRequest(
@@ -278,7 +385,11 @@ class EvolutionWebhookHandler:
                 )
                 self._deliver_response(remote_jid=remote_jid, quoted_key=key, text=ann.text)
                 return {"status": "replied", "mode": "pool", "reason": decision.reason}
-            return {"status": "ignored", "reason": decision.reason}
+            return {
+                "status": "ignored",
+                "reason": decision.reason,
+                "saved_passive": is_group,
+            }
 
         if self.evolution.is_configured:
             self.evolution.send_presence(remote_jid, presence="composing", delay_ms=1200)
@@ -287,12 +398,33 @@ class EvolutionWebhookHandler:
             turn = self.agent.reply(
                 chat_id=remote_jid,
                 sender_alias=sender_alias,
-                message=clean_text,
+                message=message_for_memory,
                 is_group=is_group,
             )
         except Exception as exc:
+            # Limpiar indicador "escribiendo..." y loguear causa sin PII
+            if self.evolution.is_configured:
+                self.evolution.send_presence(remote_jid, presence="paused", delay_ms=0)
+            logger.warning(
+                "Error LLM procesando mensaje (%s, %s): %s: %s",
+                chat_type,
+                sender_alias,
+                type(exc).__name__,
+                exc,
+            )
             # Devolver 200 controlado para que Evolution API no reintente el webhook en bucle
             return {"status": "error", "reason": f"llm_error: {type(exc).__name__}"}
+
+        if not (turn.response.text or "").strip() and not turn.response.sticker_id:
+            if self.evolution.is_configured:
+                self.evolution.send_presence(remote_jid, presence="paused", delay_ms=0)
+            logger.warning(
+                "Respuesta vacía del modelo %s (%s, %s); limpiando presencia.",
+                turn.used_model,
+                chat_type,
+                sender_alias,
+            )
+            return {"status": "ignored", "reason": "empty_llm_response"}
 
         self._deliver_response(
             remote_jid=remote_jid,
@@ -300,7 +432,12 @@ class EvolutionWebhookHandler:
             text=turn.response.text,
             sticker_id=turn.response.sticker_id,
         )
-        return {"status": "replied", "mode": "chat", "reason": "ok"}
+        return {
+            "status": "replied",
+            "mode": "chat",
+            "reason": "ok",
+            "model": turn.used_model,
+        }
 
     def _deliver_response(
         self,
@@ -316,12 +453,16 @@ class EvolutionWebhookHandler:
             return
 
         if text:
-            self.evolution.send_text(remote_jid, text, quoted_key=quoted_key)
+            sent = self.evolution.send_text(remote_jid, text, quoted_key=quoted_key)
+            self._record_bot_sent_id(sent)
 
         if sticker_id:
             _, stk_path_str = self.agent._validate_sticker_id(sticker_id)
             if stk_path_str and Path(stk_path_str).exists():
-                self.evolution.send_sticker_bytes(remote_jid, Path(stk_path_str).read_bytes())
+                sent = self.evolution.send_sticker_bytes(
+                    remote_jid, Path(stk_path_str).read_bytes()
+                )
+                self._record_bot_sent_id(sent)
 
         if media_url and media_url.startswith("/v1/media/"):
             media_id = media_url.rsplit("/", 1)[-1]
@@ -329,9 +470,11 @@ class EvolutionWebhookHandler:
             if item is not None:
                 raw = item.path.read_bytes()
                 if media_type == "image/webp":
-                    self.evolution.send_sticker_bytes(remote_jid, raw)
+                    sent = self.evolution.send_sticker_bytes(remote_jid, raw)
+                    self._record_bot_sent_id(sent)
                 elif media_type == "audio/mpeg":
-                    self.evolution.send_audio_bytes(remote_jid, raw)
+                    sent = self.evolution.send_audio_bytes(remote_jid, raw)
+                    self._record_bot_sent_id(sent)
                 self.media_store.delete(media_id)
 
     def deliver_pending_outbox(self) -> int:

@@ -164,8 +164,15 @@ class AccessController:
                 )
             return AccessDecision(allowed=True, reason="ok", is_admin=True)
 
-        # 2. Grupo de administradores: acceso total
+        # 2. Grupo de administradores: acceso total (opcionalmente requiere mención en chat)
         if resolved_type == "admin_group":
+            if self.settings.group_require_mention and not is_mentioned:
+                return AccessDecision(
+                    allowed=False,
+                    reason="not_mentioned",
+                    is_admin=True,
+                    notify_phrase_category=None,
+                )
             return AccessDecision(allowed=True, reason="ok", is_admin=True)
 
         # 3. Grupo general
@@ -178,6 +185,13 @@ class AccessController:
             )
 
         if admin:
+            if self.settings.group_require_mention and not is_mentioned:
+                return AccessDecision(
+                    allowed=False,
+                    reason="not_mentioned",
+                    is_admin=True,
+                    notify_phrase_category=None,
+                )
             return AccessDecision(allowed=True, reason="ok", is_admin=True)
 
         # No-admin en grupo general: solo con mención/respuesta + rate-limit
