@@ -58,13 +58,13 @@ Exportaciones WhatsApp (.txt + .webp)
 - [x] Indexar embeddings del catálogo de stickers para recuperación semántica rápida.
 
 ### Hito 1.3 — Perfil de estilo, RAG y memoria persistente
-- [ ] **Extracción de perfil de estilo:** script que analiza estadísticas del corpus (longitud media, muletillas, signos de puntuación, risa típica, uso de mayúsculas, frecuencia de stickers) y genera una guía de personalidad editable (`data/processed/persona_profile.md`).
-- [ ] **Índice RAG de estilo:** embeddings de pares `(contexto previo -> respuesta real + sticker)` para inyectar ejemplos *few-shot* relevantes en cada turno.
-- [ ] **Memoria persistente a largo plazo (SQLite + embeddings):**
+- [x] **Extracción de perfil de estilo:** script que analiza estadísticas del corpus (longitud media, muletillas, signos de puntuación, risa típica, uso de mayúsculas, frecuencia de stickers) y genera una guía de personalidad editable (`data/processed/persona_profile.md`).
+- [x] **Índice RAG de estilo:** embeddings de pares `(contexto previo -> respuesta real + sticker)` para inyectar ejemplos *few-shot* relevantes en cada turno.
+- [x] **Memoria persistente a largo plazo (SQLite + embeddings):**
   - Historial reciente por `chat_id`.
   - Extractor de hechos nuevos sobre interlocutores/temas al finalizar o avanzar conversaciones.
   - Recuperación de recuerdos relevantes en futuras sesiones (días/semanas después).
-- [ ] **Motor del agente (`src/panchobot/agent/`):**
+- [x] **Motor del agente (`src/panchobot/agent/`):**
   - Usa Gemini API con salida estructurada (`AgentResponse(text: str | None, sticker_id: str | None, reasoning: str | None)`).
   - Respeta la regla de respuesta simple por turno (1 mensaje de texto y opcionalmente 1 sticker, o solo sticker si encaja mejor).
   - Política de calibración de stickers para que su frecuencia coincida con la tasa real de la persona.
