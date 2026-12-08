@@ -86,7 +86,7 @@ class GeminiStickerCataloger:
     def __init__(
         self,
         api_key: str,
-        vision_model: str = "gemini-2.5-flash",
+        vision_model: str = "gemini-3.5-flash",
         embedding_model: str = "gemini-embedding-001",
         client: genai.Client | None = None,
     ) -> None:

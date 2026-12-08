@@ -32,8 +32,8 @@ class Settings(BaseSettings):
         description="Directorio raíz local (gitignored) para datos crudos, procesados y DBs.",
     )
 
-    gemini_chat_model: str = Field(default="gemini-2.5-flash")
-    gemini_lite_model: str = Field(default="gemini-2.5-flash-lite")
+    gemini_chat_model: str = Field(default="gemini-3.5-flash")
+    gemini_lite_model: str = Field(default="gemini-3.5-flash-lite")
     gemini_embedding_model: str = Field(default="gemini-embedding-001")
 
     api_host: str = Field(default="127.0.0.1")
