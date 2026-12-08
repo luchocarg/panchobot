@@ -1,0 +1,36 @@
+# Datos privados y exportaciones de WhatsApp (NUNCA commitear)
+data/
+*.webp
+*.sqlite
+*.sqlite3
+*.db
+
+# Secretos y entorno
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# Node / Fase 2 (WhatsApp bridge)
+node_modules/
+auth_info_baileys/
+.wwebjs_auth/
+.wwebjs_cache/
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
