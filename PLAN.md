@@ -82,7 +82,7 @@ Exportaciones WhatsApp (.txt + .webp)
   - Panel lateral de depuración: ver ejemplos RAG recuperados, memoria guardada/recuperada y stickers candidatos.
 
 ### Hito 1.5 — API HTTP desacoplada (puente hacia Fase 2)
-- [ ] Exponer el backend vía **FastAPI** (`src/panchobot/api/`):
+- [x] Exponer el backend vía **FastAPI** (`src/panchobot/api/`):
   - `POST /v1/reply`: recibe `{ chat_id, chat_type, sender_alias, is_admin, is_mentioned, message, timestamp }` y devuelve `{ text, sticker_id, sticker_path }` (aplicando reglas de permisos y tracking de tokens).
   - `POST /v1/announce`: recibe una intención o aviso proactivo estructurado (ej. `{ target_chat_id, kind: "reminder" | "event" | "broadcast" | "tool_result", payload }`) y devuelve `{ text, sticker_id, sticker_path }` redactado con la capa de voz híbrida (pool 0-token o `Flash-Lite`).
   - `POST /v1/admin/sync`: recibe la lista actualizada de miembros del Grupo Admin enviada por el puente de WhatsApp para mantener la caché de permisos al día.
