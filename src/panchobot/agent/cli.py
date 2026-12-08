@@ -87,10 +87,14 @@ def build_profile_artifacts(
             recent_messages=recent_samples,
         )
 
+    bio_path = settings.processed_dir / "persona_bio.md"
+    bio_markdown = bio_path.read_text(encoding="utf-8") if bio_path.exists() else ""
+
     profile_md = render_persona_profile_markdown(
         stats,
         target_name=settings.target_person_name,
         extra_notes=extra_notes,
+        bio_markdown=bio_markdown,
     )
 
     profile_path = settings.processed_dir / "persona_profile.md"

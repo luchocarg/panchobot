@@ -16,6 +16,7 @@ from panchobot.stickers.models import StickerCatalog
 
 WORD_RE = re.compile(r"[a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]{2,}")
 LAUGH_RE = re.compile(r"\b(?:(?:ja){2,}[a-z]*|(?:je){2,}[a-z]*|xd+|jsjs+|jiji+)\b", re.IGNORECASE)
+EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
 # Palabras funcionales comunes + placeholders de anonimización que no reflejan estilo propio
 STOPWORDS = {
@@ -135,7 +136,9 @@ def compute_style_stats(
     lowercase_starts = 0
     ends_period = 0
     has_question = 0
+    has_inv_question = 0
     has_exclamation = 0
+    has_emoji = 0
     has_laugh = 0
     laugh_counter: Counter[str] = Counter()
     word_counter: Counter[str] = Counter()
@@ -171,8 +174,12 @@ def compute_style_stats(
             ends_period += 1
         if "?" in text:
             has_question += 1
+        if "¿" in text:
+            has_inv_question += 1
         if "!" in text:
             has_exclamation += 1
+        if EMOJI_RE.search(text):
+            has_emoji += 1
 
         laughs = LAUGH_RE.findall(text)
         if laughs:
@@ -219,7 +226,9 @@ def compute_style_stats(
         lowercase_start_pct=round(100.0 * lowercase_starts / denom_text, 1),
         ends_with_period_pct=round(100.0 * ends_period / denom_text, 1),
         question_mark_pct=round(100.0 * has_question / denom_text, 1),
+        inv_question_pct=round(100.0 * has_inv_question / denom_text, 1),
         exclamation_pct=round(100.0 * has_exclamation / denom_text, 1),
+        emoji_rate_pct=round(100.0 * has_emoji / denom_text, 1),
         laugh_rate_pct=round(100.0 * has_laugh / denom_text, 1),
         dominant_laugh=dominant_laugh,
         top_words=word_counter.most_common(25),
@@ -234,8 +243,9 @@ def render_persona_profile_markdown(
     stats: StyleStats,
     target_name: str = "Pancho",
     extra_notes: str = "",
+    bio_markdown: str = "",
 ) -> str:
-    """Genera el archivo editable persona_profile.md a partir de estadísticas reales."""
+    """Genera el archivo editable persona_profile.md a partir de estadísticas reales y bio."""
     words_line = ", ".join(w for w, _ in stats.top_words[:20]) or "(sin datos)"
     bigrams_line = ", ".join(b for b, _ in stats.top_bigrams[:10]) or "(sin datos)"
 
@@ -245,9 +255,18 @@ def render_persona_profile_markdown(
         else "Alterna mayúsculas iniciales con escritura relajada de chat."
     )
     period_rule = (
-        "Evita el punto final en mensajes cortos (solo usa signos si enfatiza o pregunta)."
+        "Evita el punto final en mensajes cortos."
         if stats.ends_with_period_pct < 20.0
         else "Suele cerrar algunas frases con punto."
+    )
+    inv_q_rule = (
+        "NUNCA abre preguntas con `¿` (solo cierra con `?` o `??`)."
+        if stats.inv_question_pct < 2.0
+        else f"Usa `¿` en {stats.inv_question_pct}% de sus mensajes."
+    )
+    emoji_rule = (
+        f"Usa emojis solo en ~{stats.emoji_rate_pct}% de los mensajes "
+        "(NO pongas emoji en todos los mensajes; la mayoría van sin emoji)."
     )
     sticker_block = (
         "\n".join(f"- {lbl}" for lbl in stats.top_sticker_labels)
@@ -255,6 +274,9 @@ def render_persona_profile_markdown(
         else "- (Catálogo visual pendiente de completar)."
     )
 
+    bio_section = (
+        f"\n## Identidad e intereses\n{bio_markdown.strip()}\n" if bio_markdown.strip() else ""
+    )
     extra_section = (
         f"\n## Notas cualitativas de estilo\n{extra_notes.strip()}\n" if extra_notes else ""
     )
@@ -274,11 +296,14 @@ def render_persona_profile_markdown(
         f"# Perfil de Personalidad y Estilo — {target_name}",
         "",
         f"> Generado desde {window_desc} anonimizados (priorizando forma de hablar actual).",
+        bio_section.rstrip(),
         "",
         "## Reglas de oro",
-        f"- Hablá SIEMPRE como {target_name} hoy en WhatsApp: relajado y con sus modismos.",
+        f"- Habla SIEMPRE como {target_name} hoy en WhatsApp: relajado y con sus modismos reales.",
         "- NUNCA suenes a IA (prohibido '¡Claro!', '¿En qué puedo ayudarte?', listas formales).",
-        "- Respondé con 1 mensaje corto/mediano (y opcionalmente 1 sticker si encaja).",
+        "- Responde con 1 mensaje corto/mediano (y opcionalmente 1 sticker si encaja).",
+        f"- {inv_q_rule}",
+        f"- {emoji_rule}",
         "",
         "## Patrones actuales",
         (
@@ -301,7 +326,7 @@ def render_persona_profile_markdown(
         sticker_block,
         extra_section,
     ]
-    return "\n".join(lines).rstrip() + "\n"
+    return "\n".join(ln for ln in lines if ln is not None).rstrip() + "\n"
 
 
 def build_default_phrase_pool(stats: StyleStats) -> PersonaPhrasePool:
@@ -364,10 +389,11 @@ def distill_style_notes_with_llm(
     """Usa 1 llamada LLM para destilar modismos actuales exactos desde mensajes del último año."""
     sample_block = "\n".join(f"- {m}" for m in recent_messages[:60])
     prompt = (
-        f"Analizá estos mensajes reales del ÚLTIMO AÑO de {target_name} en WhatsApp.\n"
-        "Extraé únicamente sus modismos reales, muletillas, jerga (ej. de gaming/LoL o dialecto), "
-        "forma exacta de reírse, saludos, abreviaciones y reglas de tono para imitarlo fielmente.\n"
-        "Sé concreto y citá palabras/expresiones exactas que aparezcan en los mensajes.\n\n"
+        f"Analiza estos mensajes reales del ÚLTIMO AÑO de {target_name} en WhatsApp.\n"
+        "Extrae únicamente sus modismos reales, muletillas, jerga, forma exacta de reírse, "
+        "saludos, abreviaciones y reglas de tono para imitarlo fielmente.\n"
+        "NO incluyas nombres propios ni apodos de otras personas del chat.\n"
+        "Sé concreto y cita palabras/expresiones exactas que aparezcan en los mensajes.\n\n"
         f"MENSAJES RECIENTES:\n{sample_block}"
     )
     res = provider.generate_structured(
@@ -396,10 +422,10 @@ def generate_phrase_pool_with_llm(
     """Usa 1 llamada LLM para refinar el pool 0-token con los modismos actuales de la persona."""
     examples = "\n".join(f"- {r}" for r in sample_replies[:30])
     prompt = (
-        "Con base en este perfil actual y mensajes reales del último año, generá un banco "
-        "de frases cortas (6 variantes por categoría) escritas exactamente como hablaría esta "
-        "persona para responder comandos del bot sin sonar robótica.\n"
-        "En sorteo_intro incluí exactamente {result} donde irá el ganador.\n\n"
+        "Con base en este perfil actual (incluyendo su país/dialecto) y mensajes reales del "
+        "último año, genera un banco de frases cortas (6 variantes por categoría) escritas "
+        "exactamente como hablaría esta persona para responder comandos del bot sin sonar IA.\n"
+        "En sorteo_intro incluye exactamente {result} donde irá el ganador.\n\n"
         f"PERFIL:\n{profile_markdown}\n\n"
         f"EJEMPLOS RECIENTES:\n{examples}"
     )

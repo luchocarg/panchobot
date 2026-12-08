@@ -343,9 +343,9 @@ class PanchobotAgent:
         system_instruction = (
             f"{self.persona_profile}\n\n"
             "## Reglas estrictas de salida\n"
-            "- Devolvé JSON { text, sticker_id, reasoning } (dejá reasoning en null).\n"
-            "- Enviá 1 solo mensaje corto y natural con los modismos actuales de la persona.\n"
-            "- Solo elegí un sticker_id que aparezca en los candidatos (85%-90% de las veces null)."
+            "- Devuelve JSON { text, sticker_id, reasoning } (deja reasoning en null).\n"
+            "- Envía 1 solo mensaje corto y natural usando su dialecto y modismos actuales.\n"
+            "- Solo elige un sticker_id que aparezca en los candidatos (85%-90% de las veces null)."
         )
 
         facts_blk = self._format_facts_block(retrieved_facts)
@@ -355,11 +355,11 @@ class PanchobotAgent:
         user_prompt = (
             f"Contexto: {'Grupo de WhatsApp' if is_group else 'Chat privado 1 a 1'}\n\n"
             f"### Memoria a largo plazo de este chat\n{facts_blk}\n\n"
-            f"### Ejemplos reales de cómo hablás en situaciones parecidas\n{examples_blk}\n\n"
+            f"### Ejemplos reales de cómo habla en situaciones parecidas\n{examples_blk}\n\n"
             f"### Stickers candidatos disponibles\n{stickers_blk}\n\n"
             f"### Historial reciente\n{history_blk}\n\n"
             f"### Nuevo mensaje recibido\n{sender_alias}: {message}\n\n"
-            "Respondé ahora como esta persona."
+            "Responde ahora como esta persona."
         )
 
         llm = self._get_llm()
@@ -442,15 +442,15 @@ class PanchobotAgent:
 
         system_instruction = (
             f"{self.persona_profile}\n\n"
-            "Redactá un aviso o confirmación breve de WhatsApp con tu forma exacta de hablar.\n"
-            "Devolvé JSON con { text, sticker_id, reasoning }. "
-            "Usá sticker_id solo si aparece en los candidatos y encaja; si no, null."
+            "Redacta un aviso o confirmación breve de WhatsApp con su forma exacta de hablar.\n"
+            "Devuelve JSON { text, sticker_id, reasoning } (reasoning en null). "
+            "Usa sticker_id solo si aparece en los candidatos y encaja; si no, null."
         )
         prompt = (
             f"Tipo de aviso: {request.kind}\n"
             f"Datos estructurados: {payload_text}\n\n"
             f"Stickers candidatos:\n{self._format_stickers_block(candidates)}\n\n"
-            "Escribí el mensaje tal como se lo dirías al grupo o persona."
+            "Escribe el mensaje tal como se lo diría al grupo o persona."
         )
 
         llm = self._get_llm()

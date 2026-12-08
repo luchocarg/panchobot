@@ -23,7 +23,9 @@ class StyleStats(BaseModel):
     lowercase_start_pct: float
     ends_with_period_pct: float
     question_mark_pct: float
+    inv_question_pct: float = 0.0
     exclamation_pct: float
+    emoji_rate_pct: float = 0.0
     laugh_rate_pct: float
     dominant_laugh: str = "jaja"
     top_words: list[tuple[str, int]] = Field(default_factory=list)
